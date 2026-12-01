@@ -46,7 +46,9 @@ logger = logging.getLogger("bluestar.v10")
 
 # Bump manuel à chaque changement de comportement de grading/scoring.
 # app.py lit cet attribut via getattr(mod, "__version__", "inconnu").
-__version__ = "10.6.3"  # Audit : TP/zones côté profit, TP2 borné, contrat de temps sur la
+__version__ = "10.6.4"  # TP2 max 6 ATR, Limit max 3 ATR (LIMIT_TOO_FAR), indices hors thèmes/
+                        # exposition devise (bucket indices par devise de cotation).
+                        # (10.6.3) Audit : TP/zones côté profit, TP2 borné, contrat de temps sur la
                         # cible la plus lointaine, trigger comparé en temps réel, tri final
                         # complet, ADP = tier A, code mort retiré.
                         # (10.6.2) Briefing calendaire orienté décision : releases
@@ -933,12 +935,16 @@ class V4Config:
         {"Squeeze": 1.0, "Normal": 1.5, "Expansion": 2.0}))
     FRESH_ATR_MAX: float = 0.3
     LIMIT_ZONE_MAX_DIST: float = 2.0
+    # Distance max prix -> entrée Limit, en ATR (10.6.4). LIMIT_ZONE_MAX_DIST (en %)
+    # ne couvre que nearest_aligned_zone ; hot_zone_primary n'avait AUCUNE borne.
+    LIMIT_MAX_DIST_ATR_MULT: float = 3.0
     TP1_ATR_MULT: float = 2.0
     TP2_ATR_MULT: float = 1.0
     TP_MAX_ATR_MULT: float = 4.0
-    # Distance max (en ATR depuis l'entrée) d'une zone retenue comme TP2. Au-delà,
-    # le TP2 redevient synthétique : un TP2 à 11 ATR pesant 40 % gonflait le R:R.
-    TP2_MAX_ATR_MULT: float = 8.0
+    # Distance max (en ATR depuis l'entrée) d'une zone retenue comme TP2 (10.6.4 : 6.0,
+    # était 8.0). Au-delà, le TP2 redevient synthétique : un TP2 à 11 ATR pesant
+    # 40 % gonflait le R:R.
+    TP2_MAX_ATR_MULT: float = 6.0
     # selection
     MAX_SETUPS: int = 5
     MAX_EXPOSURE_PER_CCY: int = 2
@@ -1028,6 +1034,10 @@ def detect_currency_themes(assets: Mapping[str, CanonicalAsset],
     votes: dict[str, list[str]] = defaultdict(list)
     for a in assets.values():
         if not a.mtf or a.mtf.direction is Direction.NEUTRAL:
+            continue
+        # Un indice coté en USD/EUR n'est pas une position sur cette devise : il ne
+        # vote ni pour sa base (« SPX500 ») ni contre sa devise de cotation.
+        if (a.asset_class or "").lower() == "index":
             continue
         d = a.mtf.direction.value
         inv = "Bearish" if d == "Bullish" else "Bullish"
@@ -1787,6 +1797,10 @@ def _zones_ahead(a: CanonicalAsset, direction: Direction,
     return sorted(zs, key=lambda z: abs(z.level - entry))
 
 
+# Tolérance flottante sur les bornes exprimées en ATR (3.0 calculé 3.0000000000000027).
+_ATR_EPS: Final[float] = 1e-9
+
+
 def _get_opposite_zone(a: CanonicalAsset, direction: Direction,
                        entry: Optional[float] = None) -> Optional[ZoneView]:
     zs = _zones_ahead(a, direction, entry)
@@ -1886,7 +1900,7 @@ def compute_tp1(a: CanonicalAsset, entry: float, atr: float,
     opp = _get_opposite_zone(a, direction, entry)
     if opp:
         dist_atr = abs(opp.level - entry) / atr if atr > 0 else float("inf")
-        if dist_atr <= cfg.TP_MAX_ATR_MULT:
+        if dist_atr <= cfg.TP_MAX_ATR_MULT + _ATR_EPS:
             return opp.level, round(dist_atr, 2), False
     tp1 = (entry + cfg.TP1_ATR_MULT * atr if direction is Direction.BULLISH
            else entry - cfg.TP1_ATR_MULT * atr)
@@ -1904,7 +1918,7 @@ def compute_tp2(a: CanonicalAsset, entry: float, tp1: float, atr: float,
         if (z.level - tp1) * side <= 0:
             continue
         dist_atr = abs(z.level - entry) / atr if atr > 0 else float("inf")
-        if dist_atr <= cfg.TP2_MAX_ATR_MULT:
+        if dist_atr <= cfg.TP2_MAX_ATR_MULT + _ATR_EPS:
             return z.level, round(dist_atr, 2), False
     tp2 = (tp1 + cfg.TP2_ATR_MULT * atr if direction is Direction.BULLISH
            else tp1 - cfg.TP2_ATR_MULT * atr)
@@ -2014,6 +2028,14 @@ def preflight(setup: SetupV4, cfg: V4Config = CONFIG) -> SetupV4:
         return setup
     if setup.current_price > 0 and setup.atr_effective > 0:
         atr_overshoot = abs(setup.current_price - setup.entry) / setup.atr_effective
+        if (setup.entry_type == "Limit"
+                and atr_overshoot > cfg.LIMIT_MAX_DIST_ATR_MULT + _ATR_EPS):
+            setup.reject_code = "LIMIT_TOO_FAR"
+            setup.reject_detail = (
+                f"Entrée Limit {setup.entry:.5f} à {atr_overshoot:.2f}×ATR du prix "
+                f"{setup.current_price:.5f} (> {cfg.LIMIT_MAX_DIST_ATR_MULT}×ATR) — "
+                f"zone de repli trop éloignée, pas d'entrée Market de substitution")
+            return setup
         if setup.direction is Direction.BULLISH and setup.current_price >= setup.tp1:
             setup.reject_code = "PRICE_PAST_TP"
             setup.reject_detail = (
@@ -2118,6 +2140,7 @@ def diversify(setups: list[SetupV4], themes: MarketThemes,
                        x.symbol))
     corr_idx = _build_correlation_index(correlation_groups)
     net: Counter = Counter()
+    net_idx: Counter = Counter()   # indices : un bucket par devise de cotation (région)
     kept: list[SetupV4] = []
     kept_meta: list[tuple[str, str, str, set[str], Direction]] = []
 
@@ -2131,8 +2154,16 @@ def diversify(setups: list[SetupV4], themes: MarketThemes,
         base, quote = _split_symbol(s.symbol)
         sign = 1 if s.direction is Direction.BULLISH else -1
 
-        over_base = abs(net[base] + sign) > cfg.MAX_EXPOSURE_PER_CCY
-        over_quote = bool(quote) and abs(net[quote] - sign) > cfg.MAX_EXPOSURE_PER_CCY
+        is_idx = (s.asset_class or "").lower() == "index"
+        idx_bucket = quote or base
+        if is_idx:
+            # Hors exposition devise (SPX500 long ne compense plus USD/JPY long) ;
+            # le cumul d'indices d'une même région reste plafonné.
+            over_base = abs(net_idx[idx_bucket] + sign) > cfg.MAX_EXPOSURE_PER_CCY
+            over_quote = False
+        else:
+            over_base = abs(net[base] + sign) > cfg.MAX_EXPOSURE_PER_CCY
+            over_quote = bool(quote) and abs(net[quote] - sign) > cfg.MAX_EXPOSURE_PER_CCY
         if over_base or over_quote:
             s.capped_reason = "exposition devise"
             s.reject_code = "EXPOSURE_CAP"
@@ -2157,9 +2188,12 @@ def diversify(setups: list[SetupV4], themes: MarketThemes,
             s.cal_note = (s.cal_note + f" [capped: corrélation {corr_hit}]").strip()
             continue
 
-        net[base] += sign
-        if quote:
-            net[quote] -= sign
+        if is_idx:
+            net_idx[idx_bucket] += sign
+        else:
+            net[base] += sign
+            if quote:
+                net[quote] -= sign
         kept.append(s)
         kept_meta.append((s.symbol, base, quote, s_groups, s.direction))
         if len(kept) >= cfg.MAX_SETUPS:
