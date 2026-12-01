@@ -46,7 +46,10 @@ logger = logging.getLogger("bluestar.v10")
 
 # Bump manuel à chaque changement de comportement de grading/scoring.
 # app.py lit cet attribut via getattr(mod, "__version__", "inconnu").
-__version__ = "10.6.2"  # Briefing calendaire orienté décision : releases
+__version__ = "10.6.3"  # Audit : TP/zones côté profit, TP2 borné, contrat de temps sur la
+                        # cible la plus lointaine, trigger comparé en temps réel, tri final
+                        # complet, ADP = tier A, code mort retiré.
+                        # (10.6.2) Briefing calendaire orienté décision : releases
                         # dédoublonnées (release_group_id), consensus vs
                         # précédent, book exposé, marqueur de traversée
                         # d'événement. Constats d'intégrité rétrogradés en
@@ -270,6 +273,10 @@ _TIER_B = ("speaks", "speech", "press conference", "testifies", "testimony")
 
 def classify_tier(name: str) -> EventTier:
     n = (name or "").lower()
+    # « ADP Non-Farm Employment Change » est une estimation privée (tier A) : le
+    # motif « non-farm » du tier S ne doit pas la capturer (blackout 48 h sinon).
+    if "adp" in n.replace("-", " ").split():
+        return EventTier.A
     if any(k in n for k in _TIER_S):
         return EventTier.S
     if any(k in n for k in _TIER_A):
@@ -929,6 +936,9 @@ class V4Config:
     TP1_ATR_MULT: float = 2.0
     TP2_ATR_MULT: float = 1.0
     TP_MAX_ATR_MULT: float = 4.0
+    # Distance max (en ATR depuis l'entrée) d'une zone retenue comme TP2. Au-delà,
+    # le TP2 redevient synthétique : un TP2 à 11 ATR pesant 40 % gonflait le R:R.
+    TP2_MAX_ATR_MULT: float = 8.0
     # selection
     MAX_SETUPS: int = 5
     MAX_EXPOSURE_PER_CCY: int = 2
@@ -1133,8 +1143,30 @@ def _divergence_penalty(a: CanonicalAsset) -> float:
     return min(penalty, 0.40)
 
 
+_TF_SENIORITY: Mapping[str, int] = MappingProxyType({
+    "MN": 6, "MONTHLY": 6, "W1": 5, "WEEKLY": 5, "D1": 4, "DAILY": 4,
+    "H4": 3, "H1": 2, "M30": 1, "M15": 1,
+})
+
+
+def _trigger_rank_key(e: StructureEventView) -> tuple:
+    """Clé de tri déterministe : le plus RÉCENT en temps réel d'abord.
+
+    candles_elapsed n'est pas comparable d'un timeframe à l'autre (1 bougie W1 =
+    5 jours, 1 bougie H1 = 1 heure) : on le convertit en heures de marché.
+    Égalités : score de confluence, puis séniorité du TF, puis signal_id — le
+    résultat ne dépend plus de l'ordre d'arrivée des événements.
+    """
+    tf = (e.timeframe or "").upper()
+    bar_h = _TF_ACTIVE_HOURS.get(tf)
+    known = bar_h is not None and bar_h > 0
+    age_h = float(e.candles_elapsed) * bar_h if known else float("inf")
+    return (age_h, float(e.candles_elapsed), -float(e.confluence_score or 0.0),
+            -_TF_SENIORITY.get(tf, 0), e.signal_id or "")
+
+
 def _aligned_trigger(a: CanonicalAsset) -> Optional[StructureEventView]:
-    """Most recent Fresh CHoCH aligned with MTF direction (lowest candles_elapsed)."""
+    """Most recent Fresh CHoCH aligned with MTF direction (en temps réel, tous TF)."""
     if a.mtf is None:
         return None
     want = a.mtf.direction
@@ -1142,7 +1174,7 @@ def _aligned_trigger(a: CanonicalAsset) -> Optional[StructureEventView]:
              if ev.status.lower() == "fresh" and _dir_eq(ev.direction, want)]
     if not cands:
         return None
-    return min(cands, key=lambda e: e.candles_elapsed)
+    return min(cands, key=_trigger_rank_key)
 
 
 def audit_freshness(ev: StructureEventView, now: Optional[datetime],
@@ -1321,43 +1353,6 @@ def f6_theme(a: CanonicalAsset, themes: MarketThemes,
     return ScoredFactor("f6_theme", None, score, False, detail)
 
 
-def _parse_ff_value(s: Optional[str]) -> Optional[float]:
-    """Parse les valeurs Forex Factory ('0.5%', '25.8K', '-0.1%') en float."""
-    if not s or s in ("—", "", "N/A", "n/a"):
-        return None
-    try:
-        s2 = (s.strip()
-               .replace("%", "")
-               .replace("K", "e3")
-               .replace("B", "e9")
-               .replace("M", "e6"))
-        return float(s2)
-    except ValueError:
-        return None
-
-
-def _surprise_factor(ev: CalendarEvent) -> float:
-    """Magnitude de surprise pour un event passé, dans [0.2, 1.0].
-
-    N'est appelée QUE lorsque la source publie réellement les résultats
-    (`CalendarSets.supports_actual`). Sur un flux sans `actual`, cette fonction
-    retournerait 0.7 pour chaque événement — une pénalité résiduelle inventée à
-    partir de rien. L'appelant garde donc la responsabilité du filtre.
-    """
-    actual = _parse_ff_value(ev.actual)
-    forecast = _parse_ff_value(ev.forecast)
-    if forecast is None:
-        forecast = ev.forecast_value
-    if actual is None or forecast is None:
-        # Event qualitatif (Rate Statement, press conf) : pas de chiffre à
-        # comparer, risque modéré par défaut.
-        return 0.7
-    if abs(forecast) < 1e-9:
-        return 0.5
-    deviation = abs(actual - forecast) / (abs(forecast) + 1e-9)
-    return _clamp01(1.0 - min(deviation * 2.0, 0.8))
-
-
 def f7_macro(a: CanonicalAsset, cal: Optional[CalendarSets], clock: Clock,
              cfg: V4Config = CONFIG) -> ScoredFactor:
     # cal absent -> aucune information, quelle que soit la devise : angle mort
@@ -1422,46 +1417,11 @@ def f7_macro(a: CanonicalAsset, cal: Optional[CalendarSets], clock: Clock,
         base_score = _clamp01(1.0 - base_risk)
         base_detail = f"MACRO event S/A dans {hours:.1f}h risk={base_risk:.2f} -> {base_score:.2f}"
 
-    # ── Risque résiduel post-event ──────────────────────────────────────────
-    # Deux garde-fous :
-    #  1. la source doit publier les résultats, sinon la « surprise » serait une
-    #     constante déguisée en mesure ;
-    #  2. structurellement, un event passé dans sa fenêtre `after` place déjà sa
-    #     devise en BLACKOUT (early-return plus haut) — ce bloc n'est donc actif
-    #     que sur des configurations de fenêtres non standard. Conservé tel quel
-    #     pour ne pas dépendre implicitement de cette coïncidence.
-    residual_parts: list[str] = []
-    residual_penalty = 0.0
-    if cal.supports_actual:
-        for ev in horizon:
-            if ev.tier not in (EventTier.S, EventTier.A):
-                continue
-            if ev.currency not in sides:
-                continue
-            delta = (ev.datetime_utc - now).total_seconds() / 3600.0
-            if delta >= 0:
-                continue   # futur, déjà traité ci-dessus
-            _, after = TIER_WINDOWS.get(ev.tier, DEFAULT_TIER_WINDOW)
-            if delta < -after:
-                continue   # hors fenêtre post-event
-            surprise = _surprise_factor(ev)
-            recency = math.exp(delta / max(after / 3.0, 1.0))   # delta < 0 → (0,1)
-            penalty = recency * (1.0 - surprise)
-            if penalty > 0.05:
-                residual_penalty += penalty
-                residual_parts.append(
-                    f"résidu {ev.currency} {ev.event_name[:18]} surprise={surprise:.2f}"
-                )
-        residual_penalty = min(residual_penalty, 0.25)   # cap absolu
-    else:
-        residual_parts.append("post-event non mesurable (source sans résultats) — "
-                              "aucune pénalité inventée")
-
-    final_score = _clamp01(base_score - residual_penalty)
-    detail_parts = [base_detail]
-    if residual_parts:
-        detail_parts.append("post-event: " + "; ".join(residual_parts))
-    detail = " | ".join(detail_parts)
+    # Un event S/A passé dans sa fenêtre `after` place déjà sa devise en BLACKOUT
+    # (early-return ci-dessus) : il n'existe donc pas de « risque résiduel
+    # post-event » atteignable ici. Bloc retiré (10.6.3), score = score de base.
+    final_score = base_score
+    detail = base_detail
 
     return ScoredFactor("f7_macro", base_risk if relevant_h else 0.0,
                         final_score, False, detail)
@@ -1502,21 +1462,6 @@ def resolve_unknown_decay(known_ages: list[int], cfg: V4Config) -> tuple[float, 
     return cfg.DECAY_FLOOR, "floor_no_reference"
 
 
-def compute_quantiles(vectors: list[FactorVector]) -> dict[str, float]:
-    """Pure-python percentile rank of absolute_mean within the universe."""
-    means = [(v.symbol, v.absolute_mean) for v in vectors]
-    if not means:
-        return {}
-    values = sorted(m for _, m in means)
-    n = len(values)
-    out: dict[str, float] = {}
-    for sym, m in means:
-        below = sum(1 for x in values if x < m)
-        equal = sum(1 for x in values if x == m)
-        out[sym] = (below + 0.5 * equal) / n if n else 0.0
-    return out
-
-
 def rank_setups(setups: list[SetupV4], cfg: V4Config = CONFIG) -> list[SetupV4]:
     """Sort DESC by absolute_mean; tie-break f4 -> f1 -> low-macro-risk -> quantile."""
     def key(s: SetupV4):
@@ -1536,13 +1481,19 @@ def rank_setups(setups: list[SetupV4], cfg: V4Config = CONFIG) -> list[SetupV4]:
 # SECTION 9b — HORIZON DE CIBLE ET PROCHAIN ÉVÉNEMENT MACRO
 # ════════════════════════════════════════════════════════════════════════════
 def _target_horizon_days(a: CanonicalAsset, lv: "LevelBundle",
-                         cfg: V4Config = CONFIG) -> Optional[float]:
-    """[ORDRE DE GRANDEUR] HORIZON_ATR_REALIZATION_RATE n'est pas calibré."""
+                         cfg: V4Config = CONFIG, *, target: str = "tp1"
+                         ) -> Optional[float]:
+    """[ORDRE DE GRANDEUR] HORIZON_ATR_REALIZATION_RATE n'est pas calibré.
+
+    target="tp1" (défaut) : horizon affiché et utilisé par C7.
+    target="tp2" : horizon de la cible la plus lointaine (runner de 40 %).
+    """
     atr_d = (a.mtf.atr_daily if a.mtf else None) or lv.atr_effective
     if not atr_d or atr_d <= 0:
         return None
+    goal = lv.tp2 if (target == "tp2" and lv.tp2 is not None) else lv.tp1
     denom = cfg.HORIZON_ATR_REALIZATION_RATE * atr_d
-    return abs(lv.tp1 - lv.entry) / denom if denom > 0 else None
+    return abs(goal - lv.entry) / denom if denom > 0 else None
 
 
 def _next_macro_event_days(a: CanonicalAsset, cal: Optional[CalendarSets],
@@ -1819,9 +1770,27 @@ def _is_opposite(zone: ZoneView, direction: Direction) -> bool:
     return False
 
 
-def _get_opposite_zone(a: CanonicalAsset, direction: Direction) -> Optional[ZoneView]:
+def _zones_ahead(a: CanonicalAsset, direction: Direction,
+                 entry: Optional[float]) -> list[ZoneView]:
+    """Zones opposées situées du côté PROFIT de l'entrée, la plus proche d'abord.
+
+    Une zone « opposée » déjà franchie (résistance sous l'entrée d'un achat)
+    n'est pas une cible : la retenir donnait TP1 du mauvais côté, R:R = 0 et un
+    rejet alors qu'une zone valide existait plus loin. entry=None : ancien
+    comportement (aucun filtre de côté, tri par distance au prix).
+    """
     zs = [z for z in a.zones if _is_opposite(z, direction)]
-    return min(zs, key=lambda z: z.distance_pct) if zs else None
+    if entry is None:
+        return sorted(zs, key=lambda z: z.distance_pct)
+    side = 1.0 if direction is Direction.BULLISH else -1.0
+    zs = [z for z in zs if (z.level - entry) * side > 0]
+    return sorted(zs, key=lambda z: abs(z.level - entry))
+
+
+def _get_opposite_zone(a: CanonicalAsset, direction: Direction,
+                       entry: Optional[float] = None) -> Optional[ZoneView]:
+    zs = _zones_ahead(a, direction, entry)
+    return zs[0] if zs else None
 
 
 def atr_for_signal(a: CanonicalAsset,
@@ -1914,7 +1883,7 @@ def compute_sl(a: CanonicalAsset, entry: float, atr: float,
 def compute_tp1(a: CanonicalAsset, entry: float, atr: float,
                 cfg: V4Config) -> tuple[float, Optional[float], bool]:
     direction = a.mtf.direction if a.mtf else Direction.NEUTRAL
-    opp = _get_opposite_zone(a, direction)
+    opp = _get_opposite_zone(a, direction, entry)
     if opp:
         dist_atr = abs(opp.level - entry) / atr if atr > 0 else float("inf")
         if dist_atr <= cfg.TP_MAX_ATR_MULT:
@@ -1927,11 +1896,15 @@ def compute_tp1(a: CanonicalAsset, entry: float, atr: float,
 def compute_tp2(a: CanonicalAsset, entry: float, tp1: float, atr: float,
                 cfg: V4Config) -> tuple[Optional[float], Optional[float], bool]:
     direction = a.mtf.direction if a.mtf else Direction.NEUTRAL
-    opp = [z for z in sorted(a.zones, key=lambda z: z.distance_pct)
-           if _is_opposite(z, direction)]
-    for z in opp:
+    side = 1.0 if direction is Direction.BULLISH else -1.0
+    # TP2 = prochaine zone située AU-DELÀ du TP1 (côté profit) et à moins de
+    # TP2_MAX_ATR_MULT de l'entrée ; sinon synthétique. Avant : première zone
+    # au-delà de 4 ATR, sans borne haute ni lien avec le TP1.
+    for z in _zones_ahead(a, direction, entry):
+        if (z.level - tp1) * side <= 0:
+            continue
         dist_atr = abs(z.level - entry) / atr if atr > 0 else float("inf")
-        if dist_atr > cfg.TP_MAX_ATR_MULT:
+        if dist_atr <= cfg.TP2_MAX_ATR_MULT:
             return z.level, round(dist_atr, 2), False
     tp2 = (tp1 + cfg.TP2_ATR_MULT * atr if direction is Direction.BULLISH
            else tp1 - cfg.TP2_ATR_MULT * atr)
@@ -2126,16 +2099,22 @@ def diversify(setups: list[SetupV4], themes: MarketThemes,
             members,
             key=lambda x: (-x.factor_scores.absolute_mean,
                            -_CONVICTION_ORDINAL[x.conviction.value],
+                           -x.factor_scores.f4_trg, -x.factor_scores.f1_hwa,
+                           -x.factor_scores.f7_macro, -x.factor_scores.quantile,
                            x.symbol))
         rep = members_sorted[0]
         representatives.append(rep)
         for loser in members_sorted[1:]:
             loser.reject_code = "CLUSTER_DUP"
             loser.reject_detail = f"Représentant cluster {key} = {rep.symbol}"
+    # Même chaîne de départage que rank_setups (f4 -> f1 -> macro -> quantile),
+    # le symbole n'intervenant qu'en dernier recours.
     ranked = sorted(
         representatives,
         key=lambda x: (-_CONVICTION_ORDINAL[x.conviction.value],
                        -x.factor_scores.absolute_mean,
+                       -x.factor_scores.f4_trg, -x.factor_scores.f1_hwa,
+                       -x.factor_scores.f7_macro, -x.factor_scores.quantile,
                        x.symbol))
     corr_idx = _build_correlation_index(correlation_groups)
     net: Counter = Counter()
@@ -2366,10 +2345,17 @@ def _build_invalidation_contract(a, lv, cal, clock, horizon_days, horizon_event,
     """P1-D — sortie pure. Toutes les composantes sont déjà calculées ailleurs."""
     if clock is None:
         return {}
-    if horizon_days is not None and horizon_days > 0:
-        dl = clock.now_utc + timedelta(days=cfg.INVALIDATION_TIME_MULT * horizon_days)
+    # Le contrat de temps couvre la vie de TOUTE la position : horizon de la cible
+    # la plus lointaine (TP2 = 40 % du risque), pas seulement celui du TP1.
+    contract_days, runner = horizon_days, False
+    h_tp2 = _target_horizon_days(a, lv, cfg, target="tp2")
+    if h_tp2 is not None and h_tp2 > (contract_days or 0.0):
+        contract_days, runner = h_tp2, True
+    if contract_days is not None and contract_days > 0:
+        dl = clock.now_utc + timedelta(days=cfg.INVALIDATION_TIME_MULT * contract_days)
         time_txt = (f"{dl.strftime('%Y-%m-%d %H:%M UTC')} "
-                    f"(×{cfg.INVALIDATION_TIME_MULT} horizon {horizon_days:.1f} j)")
+                    f"(×{cfg.INVALIDATION_TIME_MULT} horizon "
+                    f"{'TP2 ' if runner else ''}{contract_days:.1f} j)")
     else:
         time_txt = "UNKNOWN — horizon non calculable"
     if horizon_event:
@@ -2467,9 +2453,6 @@ def _pipeline_factors_and_grades(
         lv = build_levels(a, config)
         lv_cache[a.symbol] = lv
         drafts.append(_make_draft(a, fv, cal_sets, config, lv, clock))
-    quantiles = compute_quantiles(vectors)
-    for s in drafts:
-        s.factor_scores.quantile = round(quantiles.get(s.symbol, 0.0), 4)
     asset_by_sym = {a.symbol: a for a in universe.passed}
     fv_by_sym = {v.symbol: v for v in vectors}
     known_ages = [s.age_d1 for s in drafts if s.age_known]
@@ -2614,12 +2597,11 @@ def run_pipeline(
             f.write(html)
     # 10.6.0 — journal de calibration (env V10_JOURNAL_CSV ; une ligne par
     # actif et par run ; jamais bloquant).
-    import os as _os
-    _jp = _os.environ.get("V10_JOURNAL_CSV")
+    _jp = os.environ.get("V10_JOURNAL_CSV")
     if _jp:
         try:
             import csv as _csv
-            _new = not _os.path.exists(_jp)
+            _new = not os.path.exists(_jp)
             with open(_jp, "a", newline="", encoding="utf-8") as _f:
                 _w = _csv.writer(_f)
                 if _new:
