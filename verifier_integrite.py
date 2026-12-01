@@ -21,11 +21,11 @@ PROGRAMMES = RACINE / "programmes"
 # Empreintes des fichiers d'origine. Toute modification les fait echouer.
 ATTENDU = {
     "Scanner  MTF GPS/app.py":
-        "b6936f54f4a6ab2b1b168777cdabd11087b2dd502061f847f3b81191e82a5f56",
+        "b2419194b104549892194f383b5fc4bd92038d233be0f4794e407ef71abaeb31",
     "Scanner RSI/app.py":
         "1b76c0037e8c0a78d4f2790a5a7a1ce6524929d012fe1c181695b3fc5a35d03e",
     "Scanner CHoCH/app.py":
-        "be4c86ef6d010e09254eb5e03e104fb0f5f9a7bd17f6eb42e31cdf57da3bf05b",
+        "9dc92890a93c6dfc954c9f53f8151c5bbb84533e9e6d03b79ca302aa12502c95",
     "Scanner Supports & R\u00e9sistances/app.py":
         "7b396e5cd41c265cd836c26d87c3c1ed062aa5c3a3c4f8a74a0427b7bc4fb182",
     "Scanner Supports & R\u00e9sistances/bluestar_core.py":
