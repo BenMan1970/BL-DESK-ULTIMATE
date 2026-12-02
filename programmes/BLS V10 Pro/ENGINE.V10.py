@@ -532,7 +532,9 @@ class MTFView(BaseModel):
     model_config = ConfigDict(extra="ignore")
     pct: int = 0
     direction: Direction = Direction.NEUTRAL
-    quality: str = ""
+    # [AUDIT D-01] null-safe : le Merge peut emettre quality=null (export GPS
+    # partiel). Sans cela l'actif entier etait rejete puis ignore en silence.
+    quality: Optional[str] = ""
     nc: int = 0
     age_d1: Optional[int] = 0   # null-safe: gap_open assets send None
     atr_h1: Optional[float] = None
@@ -561,10 +563,13 @@ class StructureEventView(BaseModel):
     status: str = ""
     distance_pct: Optional[float] = None
     distance_atr_multiple: Optional[float] = None
-    volatility: str = ""
-    force: str = ""
-    bb_regime: str = "Normal"
-    session: str = ""
+    # [AUDIT D-01] null-safe : Merge/StructureEvent declare ces quatre champs
+    # Optional[str] et les serialise a null quand le scanner les omet.
+    # Les consommateurs (compute_sl, f5_xctx) tolerant deja None.
+    volatility: Optional[str] = ""
+    force: Optional[str] = ""
+    bb_regime: Optional[str] = "Normal"
+    session: Optional[str] = ""
     candles_elapsed: int = 999
     signal_time: Optional[datetime] = None  # présent dans le feed
 
@@ -2017,6 +2022,16 @@ def preflight(setup: SetupV4, cfg: V4Config = CONFIG) -> SetupV4:
     if setup.atr_effective <= 0:
         setup.reject_code = "NO_ATR"
         setup.reject_detail = "ATR ≤ 0"
+        return setup
+    # [AUDIT D-21] fail-closed : sans prix courant, build_levels produisait
+    # entry=0.0 et les gates de distance (plus bas) sont sautees par leur
+    # propre garde `current_price > 0`. Un setup a prix 0 pouvait donc etre
+    # publie. On refuse explicitement au lieu de publier un faux prix.
+    if setup.current_price <= 0 or setup.entry <= 0:
+        setup.reject_code = "NO_PRICE"
+        setup.reject_detail = (
+            f"prix/entrée non exploitables (price={setup.current_price}, "
+            f"entry={setup.entry})")
         return setup
     if setup.rr < cfg.RR_MIN or setup.rr > cfg.RR_MAX:
         setup.reject_code = "RR_OUT_OF_RANGE"

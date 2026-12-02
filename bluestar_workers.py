@@ -429,6 +429,25 @@ def etape_bls(merged, calendar, sortie):
     """BLS V10 Pro : produit le desk HTML final."""
     _taire_bruit()
     mod = _charger("bs_bls", DOSSIER_BLS / "ENGINE.V10.py", DOSSIER_BLS)
+    # [AUDIT D-01b] fail-closed au passage merge -> moteur : un actif que le
+    # moteur ne sait pas lire disparaissait sans erreur (absent du desk ET de
+    # la liste des elimines). On refuse de produire un desk incomplet.
+    try:
+        _doc = json.loads(Path(merged).read_text(encoding="utf-8"))
+        _n_merge = len((_doc or {}).get("assets") or {})
+        if _n_merge:
+            _meta, _charges, _corr = mod.load_merged(str(merged))
+            if len(_charges) < _n_merge:
+                raise RuntimeError(
+                    "contrat merge->moteur rompu : {0} actif(s) fusionne(s), "
+                    "{1} charge(s) par le moteur. Le desk serait "
+                    "silencieusement incomplet.".format(_n_merge,
+                                                       len(_charges)))
+    except RuntimeError:
+        raise
+    except Exception:
+        # Lecture impossible / format inattendu : run_pipeline tranchera.
+        pass
     resultat = mod.run_pipeline(
         merged_path=str(merged), calendar_json_path=str(calendar),
         output_path=str(sortie),
