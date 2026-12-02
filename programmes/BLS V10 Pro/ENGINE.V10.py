@@ -46,7 +46,7 @@ logger = logging.getLogger("bluestar.v10")
 
 # Bump manuel à chaque changement de comportement de grading/scoring.
 # app.py lit cet attribut via getattr(mod, "__version__", "inconnu").
-__version__ = "10.6.4"  # TP2 max 6 ATR, Limit max 3 ATR (LIMIT_TOO_FAR), indices hors thèmes/
+__version__ = "10.6.5"  # affichage seul : dégradation MTF (tradable) visible, bannière, libellé SR ; calculs inchangés
                         # exposition devise (bucket indices par devise de cotation).
                         # (10.6.3) Audit : TP/zones côté profit, TP2 borné, contrat de temps sur la
                         # cible la plus lointaine, trigger comparé en temps réel, tri final
@@ -539,6 +539,10 @@ class MTFView(BaseModel):
     atr_h4: Optional[float] = None
     atr_daily: Optional[float] = None
     biases: dict[str, str] = Field(default_factory=dict)
+    # 10.6.5 — verdict qualité de données du scanner GPS (affichage seul : aucun
+    # calcul, gate ni grade ne lit ces champs). None = champ absent du merge.
+    tradable: Optional[bool] = None
+    tradable_reason: Optional[str] = None
 
     @field_validator("direction", mode="before")
     @classmethod
@@ -2235,7 +2239,10 @@ def _build_universe(assets: Mapping[str, CanonicalAsset], cal: CalendarSets,
             continue
         quality = asset.mtf.quality or ""
         if quality not in cfg.MIN_QUALITY:
-            rejected.append((asset, GateCode.G2_LOW_QUALITY, f"Quality {quality}"))
+            _note = f"Quality {quality}"
+            if asset.mtf.tradable is False:
+                _note += f" (dégradé : {asset.mtf.tradable_reason or 'raison non fournie'})"
+            rejected.append((asset, GateCode.G2_LOW_QUALITY, _note))
             continue
         if asset.mtf.direction is Direction.NEUTRAL:
             rejected.append((asset, GateCode.G3_NO_DIRECTION, "Direction Neutral"))
@@ -2571,6 +2578,28 @@ def _pipeline_collect_eliminated(
     return eliminated
 
 
+def _gps_degradation(assets: dict) -> dict:
+    """10.6.5 — compte les actifs que le scanner GPS déclare non tradables.
+
+    Affichage seul. Bannière si STRICTEMENT plus de la moitié de l'univers est
+    non tradable. `top_reason` = motif le plus fréquent (tronqué).
+    """
+    n_total = len(assets)
+    bad = [a for a in assets.values()
+           if a.mtf is not None and a.mtf.tradable is False]
+    reasons: dict[str, int] = {}
+    for a in bad:
+        r = (a.mtf.tradable_reason or "raison non fournie").strip()
+        reasons[r] = reasons.get(r, 0) + 1
+    top = ""
+    if reasons:
+        top = max(sorted(reasons), key=lambda k: reasons[k])
+        if len(top) > 120:
+            top = top[:117] + "..."
+    return {"n_bad": len(bad), "n_total": n_total, "top_reason": top,
+            "banner": bool(n_total and len(bad) * 2 > n_total)}
+
+
 def run_pipeline(
     merged_path: str,
     calendar_json_path: Optional[str] = None,
@@ -2607,9 +2636,17 @@ def run_pipeline(
     eliminated = _pipeline_collect_eliminated(
         universe, preflight_rejects, ranked, final, cal_sets)
 
+    # 11b — 10.6.5 : dégradation MTF signalée par le scanner GPS (affichage seul)
+    gps_degraded = _gps_degradation(assets)
+    if gps_degraded["banner"]:
+        logger.warning("10.6.5 données MTF dégradées : %d/%d actifs non tradables (%s)",
+                       gps_degraded["n_bad"], gps_degraded["n_total"],
+                       gps_degraded["top_reason"])
+
     # 12 — render (HTML)
     html = render_report(final, eliminated, meta, clock, cal_sets, themes,
                          n_passed=len(universe.passed), cfg=config,
+                         gps_degraded=gps_degraded,
                          correlation_groups=correlation_groups,
                          macro_regime=regime,
                          cal_time_degraded=calendar_data.time_degraded,
@@ -3361,7 +3398,7 @@ tbody td{padding:5px 10px;vertical-align:middle}
   <span>Event Risk : <strong style="color:{% if event_risk == 'High' %}var(--red){% elif event_risk == 'Medium' %}#EA580C{% else %}var(--green){% endif %}">{{event_risk}}</strong></span>
   <span>Régime : <strong>{{macro_regime}}</strong></span>
   {% if themes %}<span>Thèmes : {{themes}}</span>{% endif %}
-  {% if sr_degraded %}<span style="background:var(--card);border:1px solid var(--border);color:var(--muted);padding:2px 10px;border-radius:20px">SR indisponible · mode ATR</span>{% endif %}
+  {% if sr_degraded %}<span style="background:var(--card);border:1px solid var(--border);color:var(--muted);padding:2px 10px;border-radius:20px">Cibles ATR dominantes · zones S&amp;R non ancrées</span>{% endif %}
   <span class="confidential">CONFIDENTIEL</span>
 </div>
 </div><!-- /.page-top -->
@@ -3369,6 +3406,7 @@ tbody td{padding:5px 10px;vertical-align:middle}
 <div class="section">
   <div class="sec-hdr"><div class="sec-num">1</div><div class="sec-ttl">Setups Valides</div><div class="sec-sub">{{n_setups}} validé(s) · Universe {{n_passed}}/{{n_total}}</div></div>
   <div class="sec-body">
+  {% if gps_degraded.banner %}<div class="banner">DONNÉES MTF DÉGRADÉES — {{gps_degraded.n_bad}}/{{gps_degraded.n_total}} actifs non tradables côté scanner GPS{% if gps_degraded.top_reason %} (motif principal : {{gps_degraded.top_reason}}){% endif %}. Le scanner GPS plafonne à B+ les paires dégradées : ce rapport n'est pas exploitable, relancer le pipeline.</div>{% endif %}
   {% if cal_brief.alert %}<div class="banner">CALENDRIER — {{cal_brief.alert}}</div>{% endif %}
   {% if cal_brief.events or cal_brief.context %}
   <div class="cal-brief">
@@ -3442,7 +3480,7 @@ tbody td{padding:5px 10px;vertical-align:middle}
   </div>
   {% endfor %}
   {% else %}
-  <div class="no-setup"><div class="no-setup-icon">∅</div><div class="no-setup-title">Aucun setup conforme aujourd'hui</div><div class="no-setup-sub">Event Risk : {{event_risk}} · Universe {{n_passed}}/{{n_total}}</div></div>
+  <div class="no-setup"><div class="no-setup-icon">∅</div><div class="no-setup-title">{% if gps_degraded.banner %}Aucun setup — données MTF dégradées{% else %}Aucun setup conforme aujourd'hui{% endif %}</div><div class="no-setup-sub">Event Risk : {{event_risk}} · Universe {{n_passed}}/{{n_total}}</div></div>
   {% endif %}
   </div>
 </div>
@@ -3502,6 +3540,7 @@ def render_report(setups: list[SetupV4], eliminated: list[Eliminated], meta: Mer
                   clock: Clock, calendar: Optional[CalendarSets],
                   themes: Optional[MarketThemes],
                   n_passed: int, cfg: V4Config = CONFIG,
+                  gps_degraded: Optional[dict] = None,
                   correlation_groups: Optional[dict] = None,
                   macro_regime: MacroRegime = MacroRegime.UNKNOWN,
                   cal_time_degraded: bool = False,
@@ -3590,6 +3629,7 @@ def render_report(setups: list[SetupV4], eliminated: list[Eliminated], meta: Mer
         n_setups=len(setups),
         n_passed=n_passed,
         n_total=meta.assets_count or (n_passed + len(eliminated)),
+        gps_degraded=gps_degraded or {"banner": False},
         event_risk=risk, themes=theme_str, sr_degraded=sr_degraded,
         setups=setups, elimines=eliminated,
         max_setups=cfg.MAX_SETUPS, rr_min=cfg.RR_MIN, rr_max=cfg.RR_MAX,
