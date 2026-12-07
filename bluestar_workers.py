@@ -15,7 +15,9 @@ import importlib
 import importlib.util
 import json
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent
@@ -28,6 +30,80 @@ DOSSIER_SR = PROGRAMMES / "Scanner Supports & Résistances"
 DOSSIER_CALENDRIER = PROGRAMMES / "Calendrier"
 DOSSIER_MERGE = PROGRAMMES / "Merge"
 DOSSIER_BLS = PROGRAMMES / "BLS V10 Pro"
+
+
+# ---------------------------------------------------------------------------
+# [N-06] Portes de completude : un scanner qui « reussit » avec des donnees
+# vides ou largement incompletes ne doit JAMAIS alimenter le Merge. Chaque
+# scanner expose deja ses propres indicateurs d'echec ; ils n'etaient pas lus.
+# Seuils par doctrine (aucun run degrade reel n'a pu servir a les calibrer ;
+# en regime sain les trois indicateurs valent 1,0 / 0 / 1,0).
+# ---------------------------------------------------------------------------
+SEUIL_COMPLETUDE_GPS = 0.90      # meta["completeness"] du GPS
+SEUIL_PRIX_GPS = 0.90            # part de lignes GPS avec un prix
+SEUIL_ECHEC_CHOCH = 0.10         # part max de (failed + aborted + timed_out)
+SEUIL_COMPLETUDE_RSI = 0.90      # successful_cells / expected_cells
+
+
+def _nombre(valeur):
+    """Rend un float, ou None si la valeur n'est pas un nombre exploitable."""
+    if isinstance(valeur, bool) or not isinstance(valeur, (int, float)):
+        return None
+    valeur = float(valeur)
+    return valeur if valeur == valeur else None          # exclut NaN
+
+
+def verifier_gps(n_lignes, n_avec_prix, meta):
+    """Refuse un export GPS vide, partiel ou en depassement de delai."""
+    meta = meta if isinstance(meta, dict) else {}
+    if n_lignes <= 0:
+        raise RuntimeError("GPS : aucun instrument analyse")
+    if meta.get("timed_out"):
+        raise RuntimeError("GPS : delai interne depasse, scan partiel")
+    completude = _nombre(meta.get("completeness"))
+    if completude is None or completude < SEUIL_COMPLETUDE_GPS:
+        raise RuntimeError(
+            "GPS : completude insuffisante ({0} < {1:.2f}) - verifiez le "
+            "jeton OANDA".format(
+                "inconnue" if completude is None else "{0:.2f}".format(completude),
+                SEUIL_COMPLETUDE_GPS))
+    part_prix = n_avec_prix / n_lignes
+    if part_prix < SEUIL_PRIX_GPS:
+        raise RuntimeError(
+            "GPS : {0}/{1} instruments sans prix - verifiez le jeton OANDA"
+            .format(n_lignes - n_avec_prix, n_lignes))
+
+
+def verifier_choch(auth_aborted, compteurs):
+    """Refuse un scan CHoCH dont l'authentification a ete refusee ou dont
+    les echecs de scan depassent le seuil. ``no_data`` (marche ferme) et
+    ``invalid_contract`` ne sont PAS des echecs de scan."""
+    if auth_aborted:
+        raise RuntimeError("CHoCH : authentification OANDA refusee")
+    compteurs = compteurs if isinstance(compteurs, dict) else {}
+    total = sum(v for v in compteurs.values()
+                if isinstance(v, int) and not isinstance(v, bool))
+    if total <= 0:
+        raise RuntimeError("CHoCH : aucune couverture rapportee par le scan")
+    echecs = sum(int(compteurs.get(k) or 0)
+                 for k in ("failed", "aborted", "timed_out"))
+    if echecs / total > SEUIL_ECHEC_CHOCH:
+        raise RuntimeError(
+            "CHoCH : {0}/{1} unites en echec (seuil {2:.0%})".format(
+                echecs, total, SEUIL_ECHEC_CHOCH))
+
+
+def verifier_rsi(auth_abort, reussies, attendues):
+    """Refuse un scan RSI interrompu par l'authentification ou trop partiel."""
+    if auth_abort:
+        raise RuntimeError("RSI : authentification OANDA refusee")
+    if not attendues or attendues <= 0:
+        raise RuntimeError("RSI : nombre de cellules attendues inconnu")
+    taux = reussies / attendues
+    if taux < SEUIL_COMPLETUDE_RSI:
+        raise RuntimeError(
+            "RSI : {0}/{1} cellules reussies ({2:.0%} < {3:.0%})".format(
+                reussies, attendues, taux, SEUIL_COMPLETUDE_RSI))
 
 
 class _BarreInerte:
@@ -128,8 +204,13 @@ def scanner_gps(travail, jeton, compte):
     mod = _charger("bs_gps", DOSSIER_GPS / "app.py", DOSSIER_GPS)
     jeton_ok = mod.SecretToken(jeton)
     df, _erreurs, meta, _avertissements = mod.analyze_all_core(compte, jeton_ok)
-    octets = mod.export_json(df, meta)
     n = len(df) if hasattr(df, "__len__") else 0
+    try:
+        n_prix = int(df["current_price"].notna().sum())
+    except Exception:                                  # noqa: BLE001
+        n_prix = 0                                     # colonne illisible : refus
+    verifier_gps(n, n_prix, meta)                      # [N-06]
+    octets = mod.export_json(df, meta)
     cible = Path(travail) / "gps.json"
     taille = _ecrire(cible, octets)
     return {"cle": "gps", "cible": str(cible), "message": f"{n} elements",
@@ -142,6 +223,8 @@ def scanner_choch(travail, jeton, environnement):
     mod = _charger("bs_choch", DOSSIER_CHOCH / "app.py", DOSSIER_CHOCH)
     creds = mod.OandaCredentials(jeton, environnement, "OANDA_ACCESS_TOKEN")
     resultat = mod.run_scan(creds, 0)
+    verifier_choch(bool(getattr(resultat, "auth_aborted", False)),     # [N-06]
+                   dict(getattr(resultat, "coverage_counts", None) or {}))
     octets = mod.serialize_pipeline(
         resultat.payloads, resultat.scan_time, resultat.errors,
         resultat.coverage_counts, resultat.precision,
@@ -204,6 +287,7 @@ def scanner_rsi(travail, jeton, compte, environnement):
                     or len(getattr(mod, "ASSETS", []) or [])
                     * len(getattr(mod, "TIMEFRAMES_DISPLAY", []) or []))
     reussies = int(bilan.get("successful_cells") or 0)
+    verifier_rsi(bool(bilan.get("auth_abort")), reussies, attendues)   # [N-06]
     completude = {
         "instruments_received": len(bruts) if isinstance(bruts, list) else 0,
         "cells_expected": attendues,
@@ -256,7 +340,18 @@ def scanner_sr(travail, jeton, compte, environnement):
             "octets": taille}
 
 
-def etape_calendrier(travail, seuil_fraicheur=12.0, seuil_peremption=48.0):
+def _dossier_calendrier_stable():
+    """Dossier du calendrier conserve ENTRE les runs [N-08].
+
+    Le plancher anti-429, le cooldown 429 et la derniere version valide du
+    pipeline calendrier sont persistes dans ce dossier. Cree neuf a chaque
+    run, ils etaient tous inoperants. Surcharge : BLUESTAR_CALENDAR_DIR.
+    """
+    choix = os.environ.get("BLUESTAR_CALENDAR_DIR")
+    return Path(choix) if choix else Path(tempfile.gettempdir()) / "bluestar_calendrier"
+
+
+def etape_calendrier(travail, seuil_fraicheur=1.0, seuil_peremption=12.0):
     """Calendrier economique. Aucun secret OANDA : sources publiques."""
     _taire_bruit()
     import datetime
@@ -264,6 +359,8 @@ def etape_calendrier(travail, seuil_fraicheur=12.0, seuil_peremption=48.0):
 
     dossier = Path(travail) / "calendrier"
     dossier.mkdir(parents=True, exist_ok=True)
+    stable = _dossier_calendrier_stable()
+    stable.mkdir(parents=True, exist_ok=True)
 
     if str(DOSSIER_CALENDRIER) not in sys.path:
         sys.path.insert(0, str(DOSSIER_CALENDRIER))
@@ -287,11 +384,19 @@ def etape_calendrier(travail, seuil_fraicheur=12.0, seuil_peremption=48.0):
         racine = logging.getLogger()
         racine.addHandler(capture)
         try:
-            charge = mod.run_once(Path(dossier))
+            charge = mod.run_once(stable)
         finally:
             racine.removeHandler(capture)
     finally:
         os.chdir(ancien)
+
+    # Le run travaille sur une COPIE de ce que le dossier stable contient
+    # (version fraiche, ou derniere version valide si la source limite le
+    # debit) : les etapes suivantes ne voient que le dossier du run.
+    for nom in ("calendar.json", "calendar.latest.json", "health.json"):
+        source = stable / nom
+        if source.is_file():
+            shutil.copy2(source, dossier / nom)
 
     cible = dossier / "calendar.json"
     if not cible.is_file():

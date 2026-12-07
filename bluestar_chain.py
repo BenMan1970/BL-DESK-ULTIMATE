@@ -39,8 +39,14 @@ PROGRAMMES = RACINE / "programmes"
 
 
 # Un calendrier plus vieux que ce seuil est refuse : le desk serait trompeur.
-SEUIL_FRAICHEUR_CALENDRIER_H = 12.0
-SEUIL_PEREMPTION_CALENDRIER_H = 48.0
+#
+# [N-08] Le calendrier est desormais conserve entre deux runs (dossier stable) :
+# sur HTTP 429 la chaine peut servir la derniere version valide au lieu
+# d'echouer. Le champ is_stale du calendrier est fige a sa generation (D-18) :
+# on ne sert donc PAS une version de plus de 12 h (fail-closed). Plafond
+# prudent par defaut, a arbitrer par le proprietaire (decision en attente).
+SEUIL_FRAICHEUR_CALENDRIER_H = 1.0      # au-dela : message « servi depuis le cache »
+SEUIL_PEREMPTION_CALENDRIER_H = 12.0    # au-dela : refus
 
 DELAI_SCANNER = 900.0
 DELAI_SR = 1800.0
@@ -258,8 +264,12 @@ def installer_secrets_streamlit(ident: Identifiants) -> None:
 # interface.
 # ---------------------------------------------------------------------------
 
-def _lancer(cle, fonction, args, delai, journal):
-    """Execute un travailleur dans un processus separe et rend son bilan."""
+def _lancer(cle, fonction, args, delai, journal, dossier_retour):
+    """Execute un travailleur dans un processus separe et rend son bilan.
+
+    Le fichier de retour vit dans le dossier de travail du run : deux runs
+    (meme pid sous Streamlit) ne peuvent donc jamais se marcher dessus [N-02].
+    """
     import bluestar_process
 
     journal("demarrage...")
@@ -268,8 +278,7 @@ def _lancer(cle, fonction, args, delai, journal):
         bilan = bluestar_process.lancer_isole(
             "bluestar_workers", fonction, args, delai,
             dossier=RACINE,
-            fichier_retour=Path(tempfile.gettempdir())
-            / "bluestar_retour_{0}_{1}.json".format(os.getpid(), cle),
+            fichier_retour=Path(dossier_retour) / "retour_{0}.json".format(cle),
         )
     except TimeoutError:
         raise RuntimeError(_MSG_DELAI_SCANNER.format(delai=delai)) from None
@@ -293,7 +302,7 @@ def _calendrier(travail, journal):
     bilan, duree = _lancer(
         "calendrier", "etape_calendrier",
         (str(travail), SEUIL_FRAICHEUR_CALENDRIER_H, SEUIL_PEREMPTION_CALENDRIER_H),
-        DELAI_CALENDRIER, journal,
+        DELAI_CALENDRIER, journal, travail,
     )
     return Path(bilan["cible"]), bilan["message"], bilan.get("age_h"), duree
 
@@ -302,6 +311,7 @@ def _merge(quatre, travail, journal):
     ordre = [c for c in ORDRE_MERGE if c in quatre]
     bilan, duree = _lancer(
         "merge", "etape_merge", (str(travail), ordre), DELAI_MERGE, journal,
+        travail,
     )
     return Path(bilan["cible"]), bilan["message"], duree
 
@@ -310,9 +320,22 @@ def _bls(merged, calendar, travail, journal):
     sortie = Path(travail) / "desk.html"
     bilan, duree = _lancer(
         "bls", "etape_bls", (str(merged), str(calendar), str(sortie)),
-        DELAI_BLS, journal,
+        DELAI_BLS, journal, travail,
     )
     return Path(bilan["cible"]), bilan["message"], duree
+
+
+def _interrompre(proc) -> None:
+    """Termine de force un processus encore vivant (sans jamais lever)."""
+    try:
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(5)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(5)
+    except Exception:                                   # noqa: BLE001
+        pass
 
 
 @dataclass
@@ -383,6 +406,20 @@ def executer_chaine(ident, progression=None, conserver_travail=False) -> Resulta
 
     travail = Path(tempfile.mkdtemp(prefix="bluestar_desk_"))
     res.dossier_travail = travail
+    processus: dict = {}
+
+    # Journal du run : copie, dans le dossier de travail, de ce que la chaine
+    # ecrit deja sur la console (le handler dedie a propagate=False, un
+    # FileHandler sur le logger racine ne le voyait jamais).
+    manche_fichier = None
+    try:
+        manche_fichier = logging.FileHandler(travail / "journal.log",
+                                             encoding="utf-8")
+        manche_fichier.setFormatter(logging.Formatter(
+            "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s", "%H:%M:%S"))
+        logger.addHandler(manche_fichier)
+    except OSError:
+        manche_fichier = None
 
     try:
         for cle in ("gps", "choch", "rsi", "sr"):
@@ -401,20 +438,13 @@ def executer_chaine(ident, progression=None, conserver_travail=False) -> Resulta
         import bluestar_process
 
         contexte = bluestar_process.contexte()
-        processus = {}
         retours = {}
 
         for cle, nom in (("gps", "scanner_gps"), ("choch", "scanner_choch"),
                          ("rsi", "scanner_rsi"), ("sr", "scanner_sr")):
-            retours[cle] = Path(tempfile.gettempdir()) / (
-                "bluestar_{0}_{1}.json".format(os.getpid(), cle))
-            try:
-                retours[cle].unlink()
-            except OSError:
-                pass
-
-        for cle, nom in (("gps", "scanner_gps"), ("choch", "scanner_choch"),
-                         ("rsi", "scanner_rsi"), ("sr", "scanner_sr")):
+            # [N-02] fichiers de retour propres a CE run (dossier de travail
+            # unique), et non nommes d'apres le pid.
+            retours[cle] = travail / "retour_{0}.json".format(cle)
             args = {
                 "gps": (str(travail), ident.jeton, ident.compte),
                 "choch": (str(travail), ident.jeton, ident.environnement),
@@ -435,13 +465,17 @@ def executer_chaine(ident, progression=None, conserver_travail=False) -> Resulta
 
         # On attend les scanners EN PARALLELE : chacun a son propre compte a
         # rebours, et le premier qui rend la main est traite aussitot.
+        # Au PREMIER echec, les autres sont interrompus : la chaine est
+        # fail-closed de toute facon, inutile de poursuivre des scans dont
+        # le resultat sera jete.
         restants = set(processus)
+        termines = 0
         while restants:
             for cle in sorted(restants):
                 p = processus[cle]
                 ecoule = time.monotonic() - p["debut"]
                 reste = max(0.0, p["delai"] - ecoule)
-                p["proc"].join(min(reste, 1.0))
+                p["proc"].join(min(reste, 0.25))
                 if p["proc"].is_alive() and ecoule < p["delai"]:
                     continue
                 bilan, erreur = bluestar_process.attendre(
@@ -451,12 +485,21 @@ def executer_chaine(ident, progression=None, conserver_travail=False) -> Resulta
                 if erreur:
                     erreurs[cle] = erreur
                     _maj(cle, "echec", erreur, time.monotonic() - p["debut"])
-                else:
-                    quatre[cle] = Path(bilan["cible"])
-                    _maj(cle, "ok", bilan.get("message", ""),
-                         round(time.monotonic() - p["debut"], 1))
+                    for autre in sorted(restants):
+                        _interrompre(processus[autre]["proc"])
+                        _maj(autre, "echec",
+                             "interrompu : " + cle + " en echec",
+                             time.monotonic() - processus[autre]["debut"])
+                    restants.clear()
+                    break
+                termines += 1
+                quatre[cle] = Path(bilan["cible"])
+                _maj(cle, "ok",
+                     "{0} ({1}/4 scanners termines)".format(
+                         bilan.get("message", ""), termines),
+                     round(time.monotonic() - p["debut"], 1))
             if restants:
-                time.sleep(0.5)
+                time.sleep(0.1)
 
         if erreurs:
             details = " | ".join(c + ": " + m for c, m in erreurs.items())
@@ -502,6 +545,13 @@ def executer_chaine(ident, progression=None, conserver_travail=False) -> Resulta
 
     finally:
         res.duree_s = time.monotonic() - depart
+        # Aucun scanner ne doit survivre a la chaine (exception inattendue
+        # comprise).
+        for _p in processus.values():
+            _interrompre(_p["proc"])
+        if manche_fichier is not None:
+            logger.removeHandler(manche_fichier)
+            manche_fichier.close()
         if not conserver_travail:
             if res.desk and res.desk.is_file():
                 garde = Path(tempfile.gettempdir()) / ("bluestar_desk_" + res.desk_sha256[:8] + ".html")

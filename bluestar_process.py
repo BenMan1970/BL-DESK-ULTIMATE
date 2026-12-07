@@ -19,8 +19,18 @@ from __future__ import annotations
 import json
 import multiprocessing as mp
 import os
+import tempfile
 import traceback
+import uuid
 from pathlib import Path
+
+
+def _supprimer(chemin) -> None:
+    """Supprime un fichier de retour s'il existe (sans jamais lever)."""
+    try:
+        Path(chemin).unlink()
+    except OSError:
+        pass
 
 
 def _executer(module: str, fonction: str, args: tuple, file_retour: str) -> None:
@@ -85,8 +95,14 @@ def lancer_isole(
         contexte = mp.get_context("fork")
     except ValueError:
         contexte = mp.get_context("spawn")
-    fichier_retour = str(fichier_retour or (Path(os.environ.get("TMPDIR", "/tmp"))
-                                            / f"bluestar_retour_{os.getpid()}_{id(args)}.json"))
+    # [N-02] Nom unique par appel (et non par pid : sous Streamlit toutes les
+    # sessions partagent le meme pid).
+    fichier_retour = str(fichier_retour or (
+        Path(tempfile.gettempdir()) / "bluestar_retour_{0}.json".format(
+            uuid.uuid4().hex)))
+    # [N-04] Un fichier laisse par un run precedent ne doit jamais etre relu
+    # comme le resultat de celui-ci.
+    _supprimer(fichier_retour)
     proc = contexte.Process(
         target=_cible,
         args=(module, fonction, args, fichier_retour, str(dossier) if dossier else None),
@@ -177,6 +193,8 @@ def attendre(proc, file_retour, delai):
         if proc.is_alive():
             proc.kill()
             proc.join(5)
+        if file_retour:
+            _supprimer(file_retour)
         return None, (
             "delai depasse ({0:.0f} s) - l'etape n'a pas rendu la main. "
             "La source a probablement limite le debit (HTTP 429 ou 504) ; "
@@ -197,7 +215,10 @@ def attendre(proc, file_retour, delai):
     try:
         charge = json.loads(Path(file_retour).read_text(encoding="utf-8"))
     except Exception as exc:                           # noqa: BLE001
+        _supprimer(file_retour)
         return None, "resultat illisible : {0}".format(exc)
+    # [N-04] Le fichier est consomme : on ne le laisse pas derriere soi.
+    _supprimer(file_retour)
 
     if not charge.get("ok"):
         message = "{0}: {1}".format(
