@@ -51,6 +51,9 @@ def test_quality_verdict_unchanged():
 # identiques. Defaut releve par l'audit institutionnel (F4) et reproduit ici.
 _ENV_DEPENDENT_PATHS = (
     ("metadata", "timezone_environment", "tzpath_head"),
+    # [M2] version du paquet tzdata INSTALLE (2026.4 dans le golden, 2026.6 ici) :
+    # elle change a chaque publication IANA sans rapport avec le contrat.
+    ("metadata", "timezone_environment", "tzdata_version"),
 )
 
 

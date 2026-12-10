@@ -43,6 +43,8 @@ SEUIL_COMPLETUDE_GPS = 0.90      # meta["completeness"] du GPS
 SEUIL_PRIX_GPS = 0.90            # part de lignes GPS avec un prix
 SEUIL_ECHEC_CHOCH = 0.10         # part max de (failed + aborted + timed_out)
 SEUIL_COMPLETUDE_RSI = 0.90      # successful_cells / expected_cells
+SEUIL_ECHEC_SR = 0.10            # part max d'actifs S/R sans zones exploitables
+                                 # (zones_scan_status scan_error ou missing_data)
 
 
 def _nombre(valeur):
@@ -104,6 +106,45 @@ def verifier_rsi(auth_abort, reussies, attendues):
         raise RuntimeError(
             "RSI : {0}/{1} cellules reussies ({2:.0%} < {3:.0%})".format(
                 reussies, attendues, taux, SEUIL_COMPLETUDE_RSI))
+
+
+def verifier_sr(octets):
+    """Refuse un export S/R dont trop d'actifs n'ont pas pu etre scannes.
+
+    Le scanner S/R ecrit son export meme quand des actifs sont en
+    ``scan_error`` (ou ``missing_data`` : timeframes manquantes et aucune
+    zone), et le Merge ne lit aucun de ces indicateurs : sans cette porte,
+    une panne S/R totale ou partielle atteignait le moteur sans alerte.
+    ``none_detected`` (aucune zone detectee sur des donnees completes) n'est
+    PAS un echec de scan. Un prix ``stale`` (marche ferme) non plus."""
+    try:
+        export = json.loads(octets)
+    except (TypeError, ValueError):
+        raise RuntimeError("S/R : export illisible")
+    if not isinstance(export, dict):
+        raise RuntimeError("S/R : export illisible")
+    actifs = export.get("assets")
+    if not isinstance(actifs, list) or not actifs:
+        raise RuntimeError("S/R : aucun actif dans l'export")
+    diag = export.get("diagnostics")
+    diag = diag if isinstance(diag, dict) else {}
+    en_echec = set()
+    for a in actifs:
+        if not isinstance(a, dict):
+            continue
+        if a.get("scan_error") or a.get("zones_scan_status") in (
+                "scan_error", "missing_data"):
+            en_echec.add(str(a.get("symbol")))
+    # Recoupement avec le bilan propre du scanner (jamais moins strict).
+    for symbole in diag.get("assets_with_scan_error") or []:
+        en_echec.add(str(symbole))
+    total = len(actifs)
+    if len(en_echec) / total > SEUIL_ECHEC_SR:
+        exemples = ", ".join(sorted(en_echec)[:5])
+        raise RuntimeError(
+            "S/R : {0}/{1} actifs sans zones exploitables (seuil {2:.0%}) : "
+            "{3} - verifiez le jeton OANDA".format(
+                len(en_echec), total, SEUIL_ECHEC_SR, exemples))
 
 
 class _BarreInerte:
@@ -333,6 +374,7 @@ def scanner_sr(travail, jeton, compte, environnement):
             or getattr(mod, "CALIBRATION_PROFILE_VERSION", None)
         ),
     )
+    verifier_sr(octets)
     n = len(resumes or [])
     cible = Path(travail) / "sr.json"
     taille = _ecrire(cible, octets)

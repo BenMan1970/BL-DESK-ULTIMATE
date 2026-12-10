@@ -185,7 +185,7 @@ def test_failed_cycle_never_overwrites_artifact(data_dir, session):
 # ═══════════════════════════════════════════════════════════════════════════
 # [TROUVE-7] health.json ne doit pas perdre la trace du dernier succes.
 # ═══════════════════════════════════════════════════════════════════════════
-def test_health_preserves_last_success_across_a_cooldown(data_dir, session):
+def test_health_preserves_last_success_across_a_cooldown(data_dir, session, frozen_clock):
     pc.run_once(data_dir, session=session)
     h_ok = json.loads((data_dir / "health.json").read_text(encoding="utf-8"))
     assert h_ok["status"] == "VALID"
@@ -229,7 +229,7 @@ def test_health_has_no_null_success_before_any_success(data_dir, session):
 # ═══════════════════════════════════════════════════════════════════════════
 # [TROUVE-8] fetched_at_utc ne doit plus valoir « maintenant » par construction.
 # ═══════════════════════════════════════════════════════════════════════════
-def test_fetched_at_is_not_overwritten_by_last_modified(data_dir):
+def test_fetched_at_is_not_overwritten_by_last_modified(data_dir, frozen_clock):
     """[CORRIGE] Ce test affirmait l'inverse et VERROUILLAIT le bug.
 
     fetched_at_utc (notre horloge) et last_modified (celle de l'editeur) sont

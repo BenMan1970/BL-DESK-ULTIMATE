@@ -37,7 +37,7 @@ def _session_with_last_modified(lm: str) -> CountingSession:
     return s
 
 
-def test_fresh_fetch_is_never_degraded_by_an_old_last_modified(data_dir):
+def test_fresh_fetch_is_never_degraded_by_an_old_last_modified(data_dir, frozen_clock):
     """LE BUG DE PRODUCTION : un Last-Modified vieux de 38 min ne doit PAS
     rendre l'artefact perime des sa naissance."""
     now = datetime.now(UTC)
@@ -75,7 +75,7 @@ def test_fetched_at_is_our_clock_not_the_publishers(data_dir):
     assert payload.source.fetched_at_utc != parsedate_to_datetime(lm).astimezone(UTC)
 
 
-def test_a_week_old_last_modified_still_yields_valid(data_dir):
+def test_a_week_old_last_modified_still_yields_valid(data_dir, frozen_clock):
     """Le cas extreme du flux hebdomadaire : 6 jours d'ecart."""
     now = datetime.now(UTC)
     lm = (now - timedelta(days=6)).strftime("%a, %d %b %Y %H:%M:%S GMT")
@@ -114,7 +114,7 @@ def test_future_last_modified_does_not_shift_our_clock(data_dir):
     assert payload.source.fetched_at_utc <= datetime.now(UTC)
 
 
-def test_live_cycle_health_reports_valid(data_dir):
+def test_live_cycle_health_reports_valid(data_dir, frozen_clock):
     payload = pc.run_once(data_dir, session=CountingSession())
     h = json.loads((data_dir / "health.json").read_text(encoding="utf-8"))
     assert h["status"] == "VALID", h

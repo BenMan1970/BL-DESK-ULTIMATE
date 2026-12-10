@@ -47,6 +47,36 @@ class FakeClock:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# HORLOGE FIGEE  [M2 — tests deterministes]
+# ─────────────────────────────────────────────────────────────────────────────
+# La fixture ff_thisweek.json est DATEE (14-18 octobre 2026). Avec l'horloge
+# reelle, ces tests passaient puis devenaient rouges (DEGRADED :
+# ALL_SOURCE_EVENTS_IN_THE_PAST_WEEK_ROLLOVER_PENDING) des que la semaine de
+# la fixture etait revolue : le garde-fou du bug de production du 2026-10-15
+# etait donc inoperant. On fige l'horloge DANS la semaine de la fixture, sans
+# toucher au code produit : ``datetime`` est remplace, dans les modules
+# nommes, par une sous-classe dont ``now()`` renvoie l'instant fige.
+FIXTURE_NOW = datetime(2026, 10, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def frozen_datetime_class(when: datetime = FIXTURE_NOW):
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return when if tz is None else when.astimezone(tz)
+
+    return _FrozenDatetime
+
+
+def freeze_datetime(monkeypatch, *modules, when: datetime = FIXTURE_NOW) -> None:
+    """Fige ``datetime.now()`` dans chacun des modules donnes (pipeline,
+    module de test...) : tous voient le MEME instant."""
+    frozen = frozen_datetime_class(when)
+    for module in modules:
+        monkeypatch.setattr(module, "datetime", frozen)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # SESSION HTTP MOCKEE
 # ─────────────────────────────────────────────────────────────────────────────
 class FakeResponse:

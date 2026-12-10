@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Verifie que les 10 fichiers de programme n'ont pas ete modifies.
+"""Verifie que les fichiers de programme et de chaine n'ont pas ete modifies.
 
-Ce script compare l'empreinte SHA-256 de chaque fichier de programme a la
-valeur attendue. Si l'une d'elles differe, le fichier a ete modifie.
+Ce script compare l'empreinte SHA-256 de chaque fichier a la valeur
+attendue. Si l'une d'elles differe, le fichier a ete modifie :
+
+  - 10 fichiers de programme d'origine (dossier programmes/), inchanges ;
+  - 6 fichiers du chemin de decision : bluestar_chain.py, bluestar_workers.py,
+    bluestar_process.py (racine) et calendar_core.py, calendar_compat.py,
+    trading_export.py (Calendrier). Ces empreintes sont a REGENERER
+    volontairement (sha256sum) a chaque modification legitime de ces fichiers.
 
     python verifier_integrite.py
 
@@ -42,6 +48,36 @@ ATTENDU = {
         "5bb5d1ef6fc8ee642723cdb33c71f9ca39c78da3e00fed560e1ba885f0bca13f",
 }
 
+# Fichiers du chemin de decision hors programmes d'origine (relatifs a la racine
+# du depot). Les empreintes correspondent a la version corrigee [M1, R1, R4].
+ATTENDU_CHAINE = {
+    "bluestar_chain.py":
+        "0771ea03f50d00693595b605a340df605fec87e65795e4f56df852faab82026e",
+    "bluestar_workers.py":
+        "9331de6aaa96c1877173975e46c9524caf24208c7e1b46e4080e6dcaaaf87a94",
+    "bluestar_process.py":
+        "8d7929b1aad0b40d11d60c1b295599ab1c88982a2135d1c5327ec8fead45853b",
+    "programmes/Calendrier/calendar_core.py":
+        "5e4e7c79561e08b7a095ee55a3870f205d60eb28247aff09294aac757671f970",
+    "programmes/Calendrier/calendar_compat.py":
+        "945a780738b5f57e35c973b600b5d8d02d2788735ace34baabedad613f12a2f4",
+    "programmes/Calendrier/trading_export.py":
+        "ce2050ccf0580949e1fe5cb058707f79687e05a7de4d7557db68f8a0e9e4c01c",
+}
+
+# Un dezippage mal encode transforme parfois "Resistances" en "R#U00e9sistances".
+# Ce n'est pas une modification du fichier : on tente ce nom en repli.
+_REPLI_DOSSIER = ("R\u00e9sistances", "R#U00e9sistances")
+
+
+def _resoudre(base: Path, rel: str) -> Path:
+    chemin = base / rel
+    if not chemin.is_file() and _REPLI_DOSSIER[0] in rel:
+        alt = base / rel.replace(*_REPLI_DOSSIER)
+        if alt.is_file():
+            return alt
+    return chemin
+
 
 def sha256(chemin: Path) -> str:
     h = hashlib.sha256()
@@ -52,14 +88,17 @@ def sha256(chemin: Path) -> str:
 
 
 def main() -> int:
-    print("Verification de l'integrite des 10 fichiers de programme")
+    total = len(ATTENDU) + len(ATTENDU_CHAINE)
+    print("Verification de l'integrite des " + str(total) + " fichiers")
     print("=" * 62)
     conformes = 0
     manquants = []
     modifies = []
 
-    for rel, attendu in ATTENDU.items():
-        chemin = PROGRAMMES / rel
+    cibles = [(PROGRAMMES, rel, h) for rel, h in ATTENDU.items()]
+    cibles += [(RACINE, rel, h) for rel, h in ATTENDU_CHAINE.items()]
+    for base, rel, attendu in cibles:
+        chemin = _resoudre(base, rel)
         if not chemin.is_file():
             manquants.append(rel)
             print("  MANQUANT  " + rel)
@@ -75,19 +114,21 @@ def main() -> int:
             print("            obtenu  : " + obtenu)
 
     print("=" * 62)
-    print("  " + str(conformes) + " / " + str(len(ATTENDU)) + " fichiers conformes")
+    print("  " + str(conformes) + " / " + str(len(cibles)) + " fichiers conformes")
 
     if modifies:
         print()
-        print("  ATTENTION : des fichiers de programme ont ete modifies.")
-        print("  Ces fichiers doivent rester tels quels.")
+        print("  ATTENTION : des fichiers ont ete modifies.")
+        print("  Programmes d'origine : doivent rester tels quels.")
+        print("  Fichiers de chaine : regenerer les empreintes si la")
+        print("  modification est volontaire et revue.")
         return 1
     if manquants:
         print()
         print("  ATTENTION : des fichiers sont absents du depot.")
         return 1
     print()
-    print("  Les 10 fichiers de programme sont intacts.")
+    print("  Les " + str(len(cibles)) + " fichiers sont conformes.")
     return 0
 
 

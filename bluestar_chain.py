@@ -3,13 +3,17 @@
 Ce module fait EXACTEMENT ce que la page HTML locale : il enchaine les
 7 programmes d'origine sans en modifier une seule ligne.
 
-    4 scanners (en parallele) + calendrier
+    4 scanners (en parallele, un processus isole chacun)
+                 |
+        calendrier (apres les scanners, pas en parallele)
                  |
         merge  ->  merged.json
                  |
         BLS V10 Pro  ->  desk HTML
 
-Etape A : les 4 scanners tournent en parallele (ThreadPoolExecutor).
+Etape A : les 4 scanners tournent en parallele (processus isoles ; la
+          premiere defaillance interrompt les autres).
+Etape A2 : le calendrier est ingere ensuite, sequentiellement.
 Etape B : le merge recoit exactement les 4 fichiers qu'il attend.
 Etape C : BLS V10 Pro recoit le merged + le calendar.
 
@@ -187,8 +191,15 @@ def lire_identifiants() -> Identifiants:
     compte = _chercher("OANDA_ACCOUNT_ID", "OANDA_ACCOUNT")
     env = _chercher("OANDA_ENV", "OANDA_ENVIRONMENT", "ENVIRONMENT") or "practice"
     env = env.lower().strip()
+    # [R1] Une valeur inconnue (faute de frappe, "demo", "prod"...) ne doit
+    # JAMAIS etre convertie en silence : l'operateur croirait travailler sur
+    # un environnement qui n'est pas celui effectivement interroge. Seule
+    # l'absence de valeur retombe sur "practice" (ci-dessus).
     if env not in ("practice", "live"):
-        env = "practice"
+        raise ValueError(
+            "OANDA_ENV invalide : %r - valeurs acceptees : 'practice' ou 'live'"
+            % env
+        )
     # [S-A04] Seul CHoCH refusait son jeton de test en live. Le refus est
     # porté ici, avant tout lancement de scanner, pour les 4 scanners.
     if env == "live" and jeton and ("TEST" in jeton.upper() or len(jeton) < 32):

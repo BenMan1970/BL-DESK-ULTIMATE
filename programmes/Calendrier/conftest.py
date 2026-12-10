@@ -49,3 +49,15 @@ def data_dir(tmp_path):
     d = tmp_path / "data"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch, request):
+    """[M2] Fige l'horloge DANS la semaine de la fixture datee (15 oct. 2026
+    12:00Z) pour le pipeline ET le module de test demandeur. Sans cela, les
+    tests qui exigent un verdict VALID sur la fixture redeviennent rouges des
+    que la semaine de la fixture est revolue."""
+    import pipeline_calendar as pc
+    from tests.helpers import FIXTURE_NOW, freeze_datetime
+    freeze_datetime(monkeypatch, pc, request.module)
+    return FIXTURE_NOW

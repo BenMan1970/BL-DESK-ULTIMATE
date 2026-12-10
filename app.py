@@ -549,6 +549,12 @@ if manquant:
     )
     st.stop()
 
+# Environnement OANDA effectivement utilise par la chaine (jamais implicite).
+if ident.environnement == "live":
+    st.warning("Environnement OANDA : **LIVE** (compte reel)")
+else:
+    st.caption("Environnement OANDA : practice")
+
 # ---------------------------------------------------------------------------
 # Etat
 # ---------------------------------------------------------------------------
