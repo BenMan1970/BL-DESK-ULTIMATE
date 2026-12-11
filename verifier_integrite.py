@@ -69,18 +69,15 @@ ATTENDU_CHAINE = {
         "ce2050ccf0580949e1fe5cb058707f79687e05a7de4d7557db68f8a0e9e4c01c",
 }
 
-# Un dezippage mal encode transforme parfois "Resistances" en "R#U00e9sistances".
-# Ce n'est pas une modification du fichier : on tente ce nom en repli.
-_REPLI_DOSSIER = ("R\u00e9sistances", "R#U00e9sistances")
+# Un dezippage sans UTF-8 transforme "Resistances" en "R#U00e9sistances". Ce n'est
+# PAS tolere : bluestar_workers.py cherche le nom accentue, donc la chaine
+# echouerait au scanner S/R. Le fichier est donc declare MANQUANT (diagnostic
+# ajoute ci-dessous) et non plus accepte par un repli de nom [P1-1].
+_NOM_MAL_DECODE = ("R\u00e9sistances", "R#U00e9sistances")
 
 
 def _resoudre(base: Path, rel: str) -> Path:
-    chemin = base / rel
-    if not chemin.is_file() and _REPLI_DOSSIER[0] in rel:
-        alt = base / rel.replace(*_REPLI_DOSSIER)
-        if alt.is_file():
-            return alt
-    return chemin
+    return base / rel
 
 
 def sha256(chemin: Path) -> str:
@@ -106,6 +103,11 @@ def main() -> int:
         if not chemin.is_file():
             manquants.append(rel)
             print("  MANQUANT  " + rel)
+            if _NOM_MAL_DECODE[0] in rel and \
+                    (base / rel.replace(*_NOM_MAL_DECODE)).is_file():
+                print("            -> dossier present sous un nom mal decode "
+                      "(R#U00e9sistances) : re-extraire l'archive avec un outil "
+                      "UTF-8 ou renommer le dossier en 'R\u00e9sistances'.")
             continue
         obtenu = sha256(chemin)
         if obtenu == attendu:
