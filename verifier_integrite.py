@@ -4,7 +4,8 @@
 Ce script compare l'empreinte SHA-256 de chaque fichier a la valeur
 attendue. Si l'une d'elles differe, le fichier a ete modifie :
 
-  - 10 fichiers de programme d'origine (dossier programmes/), inchanges ;
+  - 10 fichiers de programme d'origine (dossier programmes/), inchanges, sauf
+    ENGINE.V10.py (correction d'affichage [R6], voir ATTENDU) ;
   - 6 fichiers du chemin de decision : bluestar_chain.py, bluestar_workers.py,
     bluestar_process.py (racine) et calendar_core.py, calendar_compat.py,
     trading_export.py (Calendrier). Ces empreintes sont a REGENERER
@@ -40,8 +41,11 @@ ATTENDU = {
         "aecab076d2c6d7a9a3c6810db29d2f81da48791da01f0f06192b979ee51dac56",
     "BLS V10 Pro/app.py":
         "7ceeb61a106626e56ebfedbfc42ca328bbf316702c263265ec56e9e27b2b8ff1",
+    # [R6] SEUL fichier d'origine volontairement modifie : libelle BOS/CHoCH du
+    # declencheur (affichage seul). Empreinte d'origine :
+    # b7dfe5776e45315a7637badde2329582bdd50d86e3c2316128d58ea42601ff19
     "BLS V10 Pro/ENGINE.V10.py":
-        "b7dfe5776e45315a7637badde2329582bdd50d86e3c2316128d58ea42601ff19",
+        "c184f29f91689772eae914bf0dce91d1c1c27936636edec478163a678b4b999f",
     "Calendrier/app.py":
         "6b6c0394379a8d8f22ada67bdfc585afdc3098d80cb86117db93d98835aad8bc",
     "Calendrier/pipeline_calendar.py":

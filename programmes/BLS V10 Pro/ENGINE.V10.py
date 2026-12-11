@@ -1185,7 +1185,8 @@ def _trigger_rank_key(e: StructureEventView) -> tuple:
 
 
 def _aligned_trigger(a: CanonicalAsset) -> Optional[StructureEventView]:
-    """Most recent Fresh CHoCH aligned with MTF direction (en temps réel, tous TF)."""
+    """Most recent Fresh structure event (CHoCH ou BOS) aligned with MTF direction
+    (en temps réel, tous TF). Le type n'est pas filtre : voir _event_kind_label."""
     if a.mtf is None:
         return None
     want = a.mtf.direction
@@ -2297,6 +2298,18 @@ def _compute_cal_status(a: CanonicalAsset,
     return CalStatus.OK, ""
 
 
+def _event_kind_label(ev: StructureEventView) -> str:
+    """[R6] Libelle d'affichage du type d'evenement structurel.
+
+    Le scanner CHoCH emet "CHoCH" ou "BOS" ; le merge retombe sur "CHoCH" quand
+    le type est absent. Le moteur affichait "CHoCH" en dur, meme pour un BOS.
+    Seul un BOS explicite change de libelle : toute autre valeur (CHoCH, vide,
+    inconnue) garde "CHoCH" comme avant. Affichage seul : aucun calcul, gate,
+    score ni grade ne lit cette chaine.
+    """
+    return "BOS" if (ev.kind or "").strip().upper() == "BOS" else "CHoCH"
+
+
 def _scenario_hint(a: CanonicalAsset, lv: LevelBundle) -> str:
     """Descriptive label only — NOT a scoring pivot in V4."""
     parts = []
@@ -2304,7 +2317,7 @@ def _scenario_hint(a: CanonicalAsset, lv: LevelBundle) -> str:
     age = int(a.mtf.age_d1) if (a.mtf and age_known) else 0
     if lv.trigger is not None:
         ev = lv.trigger
-        parts.append(f"CHoCH {ev.timeframe} {ev.candles_elapsed}c "
+        parts.append(f"{_event_kind_label(ev)} {ev.timeframe} {ev.candles_elapsed}c "
                      f"score={ev.confluence_score:.0f}")
     elif a.hot_zone_primary:
         parts.append("Hot Zone")
@@ -2375,6 +2388,8 @@ def _best_choch_info(a: CanonicalAsset) -> Optional[str]:
     score = int(best.confluence_score or 0)
     candles = best.candles_elapsed
     label = f"{tf} {best.direction.value} {score} ({candles}c)"
+    if _event_kind_label(best) == "BOS":
+        label = "BOS " + label   # [R6] CHoCH reste non prefixe (format inchange)
     if trade_dir and not _dir_eq(best.direction, trade_dir):
         label += " ⚠contra"
     return label
