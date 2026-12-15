@@ -16,6 +16,7 @@ from pathlib import Path
 
 import streamlit as st
 
+import bluestar_age
 from bluestar_chain import ETAPES, executer_chaine, lire_identifiants
 
 # ---------------------------------------------------------------------------
@@ -636,6 +637,23 @@ if lancer:
             )
 
 # ---------------------------------------------------------------------------
+# [v3.1 P1] Age du desk. Un desk est un instantane : les entrees et les
+# rejets dependent du prix au moment du scan. Affichage seul, aucune decision.
+# Le fragment se rafraichit seul toutes les 30 s, sans relancer la chaine.
+# ---------------------------------------------------------------------------
+@st.fragment(run_every=30)
+def _afficher_age(genere_epoch):
+    niveau, texte = bluestar_age.message(
+        bluestar_age.age_minutes(genere_epoch, time.time()))
+    if niveau == bluestar_age.PERIME:
+        st.error(texte)
+    elif niveau == bluestar_age.AVERTISSEMENT:
+        st.warning(texte)
+    else:
+        st.caption(texte)
+
+
+# ---------------------------------------------------------------------------
 # Resultat
 # ---------------------------------------------------------------------------
 res = st.session_state.resultat
@@ -652,6 +670,12 @@ st.divider()
 
 if res.statut == "ok" and res.desk and Path(res.desk).is_file():
     octets = Path(res.desk).read_bytes()
+    _afficher_age(getattr(res, "genere_epoch", 0.0))
+    if getattr(res, "archive", None):
+        st.caption("Archive des entrees du moteur : " + Path(res.archive).name)
+    elif getattr(res, "archive_erreur", ""):
+        st.warning("Archivage des entrees impossible (le desk reste valide) : "
+                   + res.archive_erreur)
     c1, c2, c3 = st.columns(3)
     c1.metric("Duree totale", "{0:.1f} s".format(res.duree_s))
     c2.metric("Taille du desk", "{0:,}".format(len(octets)).replace(",", " ") + " o")

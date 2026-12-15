@@ -8,8 +8,11 @@ attendue. Si l'une d'elles differe, le fichier a ete modifie :
     ENGINE.V10.py (correction d'affichage [R6], voir ATTENDU) ;
   - 6 fichiers du chemin de decision : bluestar_chain.py, bluestar_workers.py,
     bluestar_process.py (racine) et calendar_core.py, calendar_compat.py,
-    trading_export.py (Calendrier). Ces empreintes sont a REGENERER
-    volontairement (sha256sum) a chaque modification legitime de ces fichiers.
+    trading_export.py (Calendrier) ;
+  - 4 fichiers d'exploitation ajoutes en v3.1 (archivage, age du desk, rejeu,
+    mesure des resultats) : ils n'influencent AUCUNE decision du moteur.
+    Ces empreintes sont a REGENERER volontairement (sha256sum) a chaque
+    modification legitime de ces fichiers.
 
     python verifier_integrite.py
 
@@ -53,10 +56,11 @@ ATTENDU = {
 }
 
 # Fichiers du chemin de decision hors programmes d'origine (relatifs a la racine
-# du depot). Les empreintes correspondent a la version corrigee [M1, R1, R4].
+# du depot). Les empreintes correspondent a la version corrigee [M1, R1, R4] ;
+# bluestar_chain.py porte en plus le branchement de l'archivage v3.1 [P0].
 ATTENDU_CHAINE = {
     "bluestar_chain.py":
-        "0771ea03f50d00693595b605a340df605fec87e65795e4f56df852faab82026e",
+        "a80f5fc0e484f53ed256362a30f27c166e8084aa4a7379879542c3c102596ab2",
     "bluestar_workers.py":
         "9331de6aaa96c1877173975e46c9524caf24208c7e1b46e4080e6dcaaaf87a94",
     "bluestar_process.py":
@@ -67,6 +71,15 @@ ATTENDU_CHAINE = {
         "945a780738b5f57e35c973b600b5d8d02d2788735ace34baabedad613f12a2f4",
     "programmes/Calendrier/trading_export.py":
         "ce2050ccf0580949e1fe5cb058707f79687e05a7de4d7557db68f8a0e9e4c01c",
+    # [v3.1] exploitation : archivage, age du desk, rejeu, mesure des resultats.
+    "bluestar_archivage.py":
+        "18e8d3ce326a0efbf717f159f9dd863002c2c1aec1adde7b9362e07625adfde7",
+    "bluestar_age.py":
+        "454b4112d0b9edc462bc3ebe103901717f817e82609bb6487fc63dc387eebaf6",
+    "bluestar_rejeu.py":
+        "f46ef0059136797e5540d117f02abbcf8c536d8cda2c81a87cf6e88a48263e01",
+    "bluestar_resultats.py":
+        "83846a8456aa6580005c636d0d483be638a00a777b65064c511f1e207cfa8c3e",
 }
 
 # Un dezippage sans UTF-8 transforme "Resistances" en "R#U00e9sistances". Ce n'est

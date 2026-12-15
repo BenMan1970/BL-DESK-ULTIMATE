@@ -10,6 +10,8 @@ Ce module fait EXACTEMENT ce que la page HTML locale : il enchaine les
         merge  ->  merged.json
                  |
         BLS V10 Pro  ->  desk HTML
+                 |
+        archive immuable des entrees (v3.1, non bloquante, hors moteur)
 
 Etape A : les 4 scanners tournent en parallele (processus isoles ; la
           premiere defaillance interrompt les autres).
@@ -368,6 +370,12 @@ class Resultat:
     erreur: str = ""
     duree_s: float = 0.0
     dossier_travail: Path | None = None
+    # [v3.1] Instant de generation du desk (epoch) : sert a afficher son age.
+    genere_epoch: float = 0.0
+    # [v3.1] Archive immuable des entrees du moteur (None si desactivee ou
+    # impossible ; l'echec d'archivage ne change JAMAIS le statut du run).
+    archive: Path | None = None
+    archive_erreur: str = ""
 
 
 ETAPES = [
@@ -379,6 +387,39 @@ ETAPES = [
     ("merge", "Merge"),
     ("bls", "BLS V10 Pro - desk"),
 ]
+
+
+def _tenter_archivage(res, travail, merged, calendrier, ident) -> None:
+    """[v3.1 P0] Archive les entrees du moteur. NE LEVE JAMAIS.
+
+    Un echec d'archivage (disque plein, droits, secret detecte...) est
+    consigne dans res.archive_erreur et dans les logs, mais le desk et le
+    statut du run restent inchanges : l'archivage observe, il ne decide pas.
+    """
+    secrets = (ident.jeton, ident.compte)
+
+    def _masquer(texte):
+        texte = str(texte)
+        for s in secrets:
+            if s and len(s) >= 4:
+                texte = texte.replace(s, "***")
+        return texte[:300]
+
+    try:
+        import bluestar_archivage
+        res.archive = bluestar_archivage.archiver_run(
+            travail=travail, desk=res.desk, merged=merged, calendrier=calendrier,
+            etapes=res.etapes, environnement=ident.environnement,
+            secrets=secrets, racine=RACINE)
+        logger.info("archive ecrite : %s", res.archive.name)
+    except Exception as exc:                            # noqa: BLE001
+        nom = type(exc).__name__
+        if nom == "ArchivageDesactive":
+            logger.info("archivage desactive")
+            return
+        res.archive = None
+        res.archive_erreur = "%s: %s" % (nom, _masquer(exc))
+        logger.warning("archivage impossible - %s", res.archive_erreur)
 
 
 def executer_chaine(ident, progression=None, conserver_travail=False) -> Resultat:
@@ -541,10 +582,15 @@ def executer_chaine(ident, progression=None, conserver_travail=False) -> Resulta
             res.desk = desk
             res.desk_sha256 = _sha256(desk)
             res.desk_octets = desk.stat().st_size
+            res.genere_epoch = time.time()
             _maj("bls", "ok", bls_msg, time.monotonic() - debut)
         except Exception as exc:
             _maj("bls", "echec", str(exc), time.monotonic() - debut)
             raise RuntimeError("BLS V10 Pro en echec - " + str(exc)) from exc
+
+        # [v3.1 P0] Archive des entrees (apres le desk, avant le nettoyage du
+        # dossier de travail). Jamais bloquant.
+        _tenter_archivage(res, travail, merged, cal_path, ident)
 
         res.statut = "ok"
         return res
