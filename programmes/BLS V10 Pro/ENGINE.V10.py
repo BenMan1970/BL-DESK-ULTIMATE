@@ -2626,7 +2626,11 @@ def _gps_degradation(assets: dict) -> dict:
         top = max(sorted(reasons), key=lambda k: reasons[k])
         if len(top) > 120:
             top = top[:117] + "..."
+    # Cause majoritaire « bougie en retard » : les motifs diffèrent par leurs
+    # heures, on les compte donc ensemble et non par texte exact.
+    n_late = sum(n for r, n in reasons.items() if "en retard" in r)
     return {"n_bad": len(bad), "n_total": n_total, "top_reason": top,
+            "mostly_late": n_late * 2 > len(bad),
             "banner": bool(n_total and len(bad) * 2 > n_total)}
 
 
@@ -2642,6 +2646,10 @@ def run_pipeline(
     meta, assets, correlation_groups = load_merged(merged_path)
     calendar_data = load_calendar(calendar_json_path, desk_generated_at=meta.generated_at)
     clock = Clock.from_meta(meta.generated_at)
+
+    # C3 : load_merged ignore un actif invalide ; on le signale dans le rapport.
+    with open(merged_path, encoding="utf-8") as f:
+        unreadable = sorted(set(json.load(f).get("assets") or {}) - set(assets))
 
     # 2 — calendar buckets
     cal_sets = calendar_data.bucket(clock.now_utc)
@@ -2692,7 +2700,8 @@ def run_pipeline(
                          cal_reachable=calendar_data.reachable,
                          cal_feed_end_utc=calendar_data.feed_end_utc,
                          cal_feed_horizon_h=calendar_data.feed_horizon_h,
-                         version=__version__)
+                         version=__version__,
+                         unreadable=unreadable)
     if output_path:
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(html)
@@ -3425,7 +3434,7 @@ tbody td{padding:5px 10px;vertical-align:middle}
   <span>{{date_hdr}}</span>
   <span style="background:rgba(27,69,180,.12);color:var(--royal);padding:2px 10px;border-radius:20px;font-weight:700;border:1px solid var(--royal-dim)">{{n_setups}} setup(s)</span>
   <span>Universe <strong>{{n_passed}}/{{n_total}}</strong></span>
-  <span>Event Risk : <strong style="color:{% if event_risk == 'High' %}var(--red){% elif event_risk == 'Medium' %}#EA580C{% else %}var(--green){% endif %}">{{event_risk}}</strong></span>
+  <span>Event Risk : <strong style="color:{% if event_risk == 'High' %}var(--red){% elif event_risk == 'Low' %}var(--green){% else %}#EA580C{% endif %}">{{event_risk}}</strong></span>
   <span>Régime : <strong>{{macro_regime}}</strong></span>
   {% if themes %}<span>Thèmes : {{themes}}</span>{% endif %}
   {% if sr_degraded %}<span style="background:var(--card);border:1px solid var(--border);color:var(--muted);padding:2px 10px;border-radius:20px">Cibles ATR dominantes · zones S&amp;R non ancrées</span>{% endif %}
@@ -3436,7 +3445,8 @@ tbody td{padding:5px 10px;vertical-align:middle}
 <div class="section">
   <div class="sec-hdr"><div class="sec-num">1</div><div class="sec-ttl">Setups Valides</div><div class="sec-sub">{{n_setups}} validé(s) · Universe {{n_passed}}/{{n_total}}</div></div>
   <div class="sec-body">
-  {% if gps_degraded.banner %}<div class="banner">DONNÉES MTF DÉGRADÉES — {{gps_degraded.n_bad}}/{{gps_degraded.n_total}} actifs non tradables côté scanner GPS{% if gps_degraded.top_reason %} (motif principal : {{gps_degraded.top_reason}}){% endif %}. Le scanner GPS plafonne à B+ les paires dégradées : ce rapport n'est pas exploitable, relancer le pipeline.</div>{% endif %}
+  {% if gps_degraded.banner %}<div class="banner">DONNÉES MTF DÉGRADÉES — {{gps_degraded.n_bad}}/{{gps_degraded.n_total}} actifs non tradables côté scanner GPS{% if gps_degraded.top_reason %} (motif principal : {{gps_degraded.top_reason}}){% endif %}. Le scanner GPS plafonne à B+ les paires dégradées : ce rapport n'est pas exploitable. {% if gps_degraded.mostly_late %}Surtout des bougies en retard : vérifier d'abord les jours fériés et les horaires du marché. Si le marché était fermé, relancer tout de suite ne changera rien ; sinon relancer le pipeline.{% else %}Vérifier le motif ci-dessus, puis relancer le pipeline.{% endif %}</div>{% endif %}
+  {% if unreadable %}<div class="banner">ACTIFS ILLISIBLES — {{unreadable|length}} actif(s) absent(s) de ce rapport : {{unreadable|join(', ')}}</div>{% endif %}
   {% if cal_brief.alert %}<div class="banner">CALENDRIER — {{cal_brief.alert}}</div>{% endif %}
   {% if cal_brief.events or cal_brief.context %}
   <div class="cal-brief">
@@ -3471,7 +3481,7 @@ tbody td{padding:5px 10px;vertical-align:middle}
       <span class="dir {{dc}}">{{arrow}} {{s.direction.value}}</span>
       <span class="conv {{cv}}">{{s.conviction.value}} (ajusté {{ '%.2f'|format((fs.absolute_mean * 100) | int / 100) }})</span>
       <span class="cluster-tag">{{s.cluster}}</span>
-      <span class="scen-lbl">{{s.scenario_hint}}{% if s.cal_status.value != 'OK' %} · {{s.cal_status.value}}{% endif %}</span>
+      <span class="scen-lbl">{{s.scenario_hint}}{% if s.cal_status.value != 'OK' %} · {{s.cal_status.value}}{% elif s.symbol in cal_na %} · CAL N/C{% endif %}</span>
     </div>
     <div class="setup-body">
       <div class="factor-grid">
@@ -3502,7 +3512,7 @@ tbody td{padding:5px 10px;vertical-align:middle}
       {% if s.flags %}<div class="flags-row">{% for f in s.flags %}<span class="flag {{f.severity}}">{{f.code}} · {{f.detail}}</span>{% endfor %}</div>{% endif %}
       {% if s.capped_reason %}<div class="cap-note">Plafond conviction appliqué : {{s.capped_reason}}</div>{% endif %}
       <div class="rationale"><strong>Rationale</strong>{{s.rationale}}{% if s.cal_note %} · <em>{{s.cal_note}}</em>{% endif %}</div>
-      <div class="cal-row"><span class="cal-{{s.cal_status.value|lower}}">{{s.cal_status.value}}</span>{% if s.cal_note %}<span>{{s.cal_note}}</span>{% endif %}</div>
+      <div class="cal-row">{% if s.cal_status.value == 'OK' and s.symbol in cal_na %}<span class="cal-watch">N/C</span><span>Calendrier non couvert : {{cal_na[s.symbol]}}</span>{% else %}<span class="cal-{{s.cal_status.value|lower}}">{{s.cal_status.value}}</span>{% if s.cal_note %}<span>{{s.cal_note}}</span>{% endif %}{% endif %}</div>
       {% if s.horizon_days %}<div class="cal-row"><span>Horizon cible ≈ {{s.horizon_days}} j{% if s.horizon_event %} · {{s.horizon_event}}{% endif %}</span></div>{% endif %}
       {% if s.invalidation %}<div class="audit-block"><strong>Contrat d'invalidation</strong>Prix : {{s.invalidation.price}}<br>Temps : {{s.invalidation.time}}<br>{% if s.invalidation.event %}Événement : {{s.invalidation.event}}<br>{% endif %}Structure : {{s.invalidation.structure}}</div>{% endif %}
       <div class="audit-block"><strong>Audit Trail</strong>{{s.sl_detail}}<br>{{s.rr_detail}}<br>absolute_mean={{ '%.4f'|format(fs.absolute_mean) }} · raw={{ '%.4f'|format(fs.absolute_mean_raw) }} · decay={{ '%.4f'|format(fs.decay_factor) }}/{{fs.decay_source}} · quantile={{ '%.4f'|format(fs.quantile) }} · missing={{fs.missing}}<br>{% for k,v in fs.details.items() %}{{v}}<br>{% endfor %}ATR={{s.atr_source}} · cluster={{s.cluster}} · htf={{s.htf_aligned}}</div>
@@ -3537,7 +3547,7 @@ tbody td{padding:5px 10px;vertical-align:middle}
     <tbody>
     {% for e in rejets %}
     {% set dc = 'long' if e.direction.value == 'Bullish' else ('short' if e.direction.value == 'Bearish' else 'neutral') %}
-    <tr data-asset-class="{{e.asset_class}}"><td style="font-family:var(--mono);font-weight:700">{{e.symbol}}</td><td><span class="dir {{dc}}" style="font-size:9.5px;padding:1px 6px">{{e.direction.value}}</span></td><td class="reject-code">{{e.reject_code}}</td><td style="font-size:10px">{{e.reject_detail}}</td><td style="font-family:var(--mono);font-size:10px">{{e.rsi_h4|round(2) if e.rsi_h4 else '—'}}</td><td style="font-family:var(--mono);font-size:10px">{{e.age_d1}}j</td><td><span class="cal-{{e.cal_status.value|lower}}" style="font-size:9.5px;padding:1px 6px">{{e.cal_status.value}}</span></td></tr>
+    <tr data-asset-class="{{e.asset_class}}"><td style="font-family:var(--mono);font-weight:700">{{e.symbol}}</td><td><span class="dir {{dc}}" style="font-size:9.5px;padding:1px 6px">{{e.direction.value}}</span></td><td class="reject-code">{{e.reject_code}}</td><td style="font-size:10px">{{e.reject_detail}}</td><td style="font-family:var(--mono);font-size:10px">{{e.rsi_h4|round(2) if e.rsi_h4 else '—'}}</td><td style="font-family:var(--mono);font-size:10px">{{e.age_d1}}j</td><td>{% if e.cal_status.value == 'OK' and e.symbol in cal_na %}<span class="cal-watch" title="Non couvert : {{cal_na[e.symbol]}}" style="font-size:9.5px;padding:1px 6px">N/C</span>{% else %}<span class="cal-{{e.cal_status.value|lower}}" style="font-size:9.5px;padding:1px 6px">{{e.cal_status.value}}</span>{% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -3587,7 +3597,8 @@ def render_report(setups: list[SetupV4], eliminated: list[Eliminated], meta: Mer
                   cal_reachable: bool = True,
                   cal_feed_end_utc: Optional[datetime] = None,
                   cal_feed_horizon_h: Optional[float] = None,
-                  version: str = __version__) -> str:
+                  version: str = __version__,
+                  unreadable: Optional[list[str]] = None) -> str:
     risk = "Low"
     if calendar:
         if calendar.blackout:
@@ -3622,6 +3633,25 @@ def render_report(setups: list[SetupV4], eliminated: list[Eliminated], meta: Mer
                 if _leg in _DESK_CURRENCIES and _leg not in _cov:
                     _seen.add(_leg)
         _uncovered = sorted(_seen)
+
+    # C1 : « OK » n'est affiché que si toutes les devises desk de l'actif sont
+    # couvertes par le flux. Affichage seul : cal_status (décision) inchangé.
+    _cal_na: dict[str, str] = {}
+    for _sym in [s.symbol for s in setups] + [e.symbol for e in eliminated]:
+        _missing = [leg for leg in _split_symbol(_sym)
+                    if leg in _DESK_CURRENCIES and leg not in _cov]
+        if _missing:
+            _cal_na[_sym] = ", ".join(_missing)
+
+    # C2 : « Low » exige un flux exploitable ; sinon le niveau est inconnu ou partiel.
+    if risk == "Low":
+        _no_events = calendar is None or not (
+            calendar.blackout or calendar.proximity or calendar.watch)
+        _quality = (cal_source_quality or "VALID").upper()
+        if _no_events or not cal_reachable or cal_source_stale or _quality == "INVALID":
+            risk = "Inconnu"
+        elif _quality != "VALID" or _DESK_CURRENCIES - set(_cov):
+            risk = "Low (partiel)"
 
     # Briefing calendaire — remplace les quatre bandeaux hérités.
     cal_brief = build_calendar_briefing(
@@ -3668,6 +3698,8 @@ def render_report(setups: list[SetupV4], eliminated: list[Eliminated], meta: Mer
         cal_brief=cal_brief,
         cal_covered=_cov,
         cal_uncovered=_uncovered,
+        cal_na=_cal_na,
+        unreadable=unreadable or [],
         calendar_coverage_json=cal_coverage_json,
         version=version,
     )

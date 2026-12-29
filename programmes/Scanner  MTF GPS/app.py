@@ -926,13 +926,37 @@ def _fx_closed_seconds(start: datetime, end: datetime) -> float:
     end_ny = end.astimezone(NY_TZ)
     day = start_ny.date() - timedelta(days=(start_ny.weekday() + 1) % 7)
     total = 0.0
-    while day <= end_ny.date():
+    # La fenêtre est datée de son dimanche : aller jusqu'à 6 jours après ``end``
+    # pour compter aussi le week-end en cours (vendredi soir, samedi).
+    while day <= end_ny.date() + timedelta(days=6):
         close = datetime(day.year, day.month, day.day, 17, 0, tzinfo=NY_TZ)
         lo = max(start, close - timedelta(days=2))
         hi = min(end, close)
         if hi > lo:
-            total += (hi - lo).total_seconds()
+            # en UTC : entre deux dates NY, Python ignore le changement d'heure
+            total += (hi.astimezone(UTC) - lo.astimezone(UTC)).total_seconds()
         day += timedelta(days=7)
+    return total + _fx_holiday_seconds(start, end)
+
+
+def _fx_holiday_seconds(start: datetime, end: datetime) -> float:
+    """Secondes fermées pour Noël et le 1er janvier, hors week-end déjà compté.
+
+    La journée FX fériée va de 17:00 NY la veille à 17:00 NY le jour même.
+    Un férié tombant un samedi ou un dimanche est déjà dans le week-end.
+    """
+    start_ny = start.astimezone(NY_TZ)
+    end_ny = end.astimezone(NY_TZ)
+    total = 0.0
+    for year in range(start_ny.year, end_ny.year + 2):
+        for month, dom in ((1, 1), (12, 25)):
+            day = datetime(year, month, dom, 17, 0, tzinfo=NY_TZ)
+            if day.weekday() >= 5:
+                continue
+            lo = max(start, day - timedelta(days=1))
+            hi = min(end, day)
+            if hi > lo:
+                total += (hi.astimezone(UTC) - lo.astimezone(UTC)).total_seconds()
     return total
 
 

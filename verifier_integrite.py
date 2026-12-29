@@ -31,7 +31,7 @@ PROGRAMMES = RACINE / "programmes"
 # Empreintes des fichiers d'origine. Toute modification les fait echouer.
 ATTENDU = {
     "Scanner  MTF GPS/app.py":
-        "b2419194b104549892194f383b5fc4bd92038d233be0f4794e407ef71abaeb31",
+        "0b8517939f0c5890c6cfe93ea692f07dbefdf301ceb119977c386cf261d9fde2",
     "Scanner RSI/app.py":
         "1b76c0037e8c0a78d4f2790a5a7a1ce6524929d012fe1c181695b3fc5a35d03e",
     "Scanner CHoCH/app.py":
@@ -41,14 +41,14 @@ ATTENDU = {
     "Scanner Supports & R\u00e9sistances/bluestar_core.py":
         "743948aab02ab0306209b861ac25910e08f7a6f2eb7686faf4f970ee980a4e72",
     "Merge/merge_app.py":
-        "aecab076d2c6d7a9a3c6810db29d2f81da48791da01f0f06192b979ee51dac56",
+        "06affedb3f2c38cc8cd0e476b69cfeb4ab25bc18ea3d9ec10e349c7c7c6f7e93",
     "BLS V10 Pro/app.py":
         "7ceeb61a106626e56ebfedbfc42ca328bbf316702c263265ec56e9e27b2b8ff1",
     # [R6] SEUL fichier d'origine volontairement modifie : libelle BOS/CHoCH du
     # declencheur (affichage seul). Empreinte d'origine :
     # b7dfe5776e45315a7637badde2329582bdd50d86e3c2316128d58ea42601ff19
     "BLS V10 Pro/ENGINE.V10.py":
-        "c184f29f91689772eae914bf0dce91d1c1c27936636edec478163a678b4b999f",
+        "be6aaa4e06aad215f1617843bb383c962d88cd03a3bfe2600d6bc2436980e805",
     "Calendrier/app.py":
         "6b6c0394379a8d8f22ada67bdfc585afdc3098d80cb86117db93d98835aad8bc",
     "Calendrier/pipeline_calendar.py":

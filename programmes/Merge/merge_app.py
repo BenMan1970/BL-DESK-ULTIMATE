@@ -1330,7 +1330,7 @@ class GPSAdapter(ScannerAdapter):
                 # propagations GPS auparavant jetées
                 tradable=(None if raw.get("Tradable") is None
                           else _coerce_bool(raw.get("Tradable"))),
-                tradable_reason=(safe_str(raw["Tradable_reason"], max_len=64)
+                tradable_reason=(safe_str(raw["Tradable_reason"], max_len=240)
                                  if raw.get("Tradable_reason") else None),
                 age_d1_censored=(None if raw.get("Age D1_censored") is None
                                  else _coerce_bool(raw.get("Age D1_censored"))),

@@ -11,6 +11,7 @@ modification. Ce fichier ne fait que les enchainer.
 from __future__ import annotations
 
 import datetime
+import html
 import time
 from pathlib import Path
 
@@ -529,6 +530,15 @@ except Exception as exc:
     st.error("Impossible de lire les secrets : " + str(exc))
     st.stop()
 
+def nettoyer(message):
+    # Un message d'erreur peut reprendre un secret ou du HTML externe.
+    message = str(message)
+    for secret in (ident.jeton, ident.compte):
+        if secret and len(secret) >= 4:
+            message = message.replace(secret, "***")
+    return html.escape(message)
+
+
 manquant = [n for n, v in (("OANDA_ACCESS_TOKEN", ident.jeton),
                            ("OANDA_ACCOUNT_ID", ident.compte)) if not v]
 
@@ -596,7 +606,7 @@ if lancer:
                 lignes.append(
                     '<div class="' + cls + '"><span class="bl-pastille"></span>'
                     "<span>" + libelle + "</span>"
-                    '<span class="bl-etape-msg">' + message + "</span></div>"
+                    '<span class="bl-etape-msg">' + nettoyer(message) + "</span></div>"
                 )
             liste.markdown("".join(lignes), unsafe_allow_html=True)
 
@@ -606,7 +616,7 @@ if lancer:
                 n = sum(1 for c, _ in ETAPES if etats[c][0] == "ok")
                 texte.markdown(
                     '<div class="bl-msg"><b>' + etape.libelle + "</b> - "
-                    + (etape.message or "en cours...") + "</div>",
+                    + nettoyer(etape.message or "en cours...") + "</div>",
                     unsafe_allow_html=True,
                 )
                 barre.progress(min(0.95, (n + 0.4) / len(ETAPES)))
@@ -632,7 +642,7 @@ if lancer:
             barre.empty()
             texte.markdown(
                 '<div class="bl-msg" style="color:#FF8A8A">Arret de la chaine : <b>'
-                + resultat.erreur + "</b></div>",
+                + nettoyer(resultat.erreur) + "</b></div>",
                 unsafe_allow_html=True,
             )
 
@@ -704,7 +714,7 @@ if res.statut == "ok" and res.desk and Path(res.desk).is_file():
     st.iframe(octets.decode("utf-8", errors="replace"), height=900)
 else:
     st.error("Chaine interrompue - aucun desk n'a ete produit.")
-    st.markdown("**Cause reelle :** " + (res.erreur or "inconnue"))
+    st.markdown("**Cause reelle :** " + nettoyer(res.erreur or "inconnue"))
     st.info(
         "Aucun desk partiel n'est presente : une etape a echoue et la chaine "
         "s'est arretee. Corrigez la cause, puis relancez."
@@ -715,5 +725,5 @@ with st.expander("Detail des etapes"):
         duree = "" if e.duree_s is None else "  ({0:.1f} s)".format(e.duree_s)
         symbole = {"ok": "[OK]", "echec": "[ECHEC]"}.get(e.statut, "[--]")
         st.markdown(
-            "`" + symbole + "` **" + e.libelle + "** - " + (e.message or e.statut) + duree
+            "`" + symbole + "` **" + e.libelle + "** - " + nettoyer(e.message or e.statut) + duree
         )
