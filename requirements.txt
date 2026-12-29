@@ -1,42 +1,82 @@
-# BLUESTAR DESK - dependances
+# BLUESTAR DESK - dependances verrouillees (source unique de verite)
 #
-# Streamlit Community Cloud installe ce fichier automatiquement.
+# Python 3.12 (runtime.txt, .python-version). Sur Streamlit Community Cloud,
+# verifier la version choisie dans les reglages avances de l'application.
+# Toutes les versions, directes et transitives, sont epinglees. Les fichiers
+# programmes/*/requirements.txt renvoient ici.
 #
-# Ces versions sont celles avec lesquelles les 7 programmes ont ete
-# valides (Python 3.12.15). Elles sont epinglees pour que la plateforme
-# installe EXACTEMENT ce qui a ete teste, et non la derniere version
-# disponible.
-#
-# Le fichier runtime.txt et .python-version demandent Python 3.12.
+# requests reste en 2.32.4 : le Scanner CHoCH documente des SSLEOFError avec
+# les versions >= 2.34 contre api-fxpractice.oanda.com.
+# pillow reste en 12.3.0 : streamlit 1.64.0 exige pillow<13.
+# plotly est importe par programmes/Calendrier/ui.py (onglet Analytique).
 
-streamlit==1.64.0
-
-# --- donnees ---
-pandas==3.0.6
-numpy==2.5.3
-scipy==1.18.1
-pyarrow==25.0.1
-six
-
-# --- validation / configuration ---
-pydantic==2.14.1
-python-dotenv==1.2.4
-
-# --- acces de marche ---
-oandapyV20==0.7.2
-requests==2.32.4
+aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
-
-# --- graphiques ---
-matplotlib==3.11.2
+aiosignal==1.4.0
 altair==6.3.0
-plotly==7.2.0   # importe par programmes/Calendrier/ui.py (onglet Analytique) [P1-2]
-
-# --- rapports ---
-fpdf2==2.8.9
-reportlab==5.0.1
+annotated-types==0.9.0
+anyio==4.16.0
+attrs==26.1.0
 beautifulsoup4==4.15.0
-
-# --- tests (le dossier Calendrier embarque sa suite) ---
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+colorama==0.4.6 ; sys_platform == 'win32'
+contourpy==1.4.0
+coverage==7.18.1
+cycler==0.12.1
+defusedxml==0.7.1
+fonttools==4.69.1
+fpdf2==2.8.9
+frozenlist==1.8.0
+h11==0.16.0
+httptools==0.9.0
+idna==3.22
+iniconfig==2.3.1
+itsdangerous==2.2.0
+jinja2==3.1.6
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+kiwisolver==1.5.1
+markupsafe==3.0.4
+matplotlib==3.11.2
+multidict==7.3.0
+narwhals==2.31.0
+numpy==2.5.3
+oandapyv20==0.7.2
+packaging==26.4
+pandas==3.0.6
+pillow==12.3.0
+plotly==7.2.0
+pluggy==1.7.0
+propcache==0.5.4
+protobuf==7.37.1
+pyarrow==25.0.1
+pydantic==2.14.1
+pydantic-core==2.50.1
+pydeck==0.9.4
+pygments==2.21.1
+pyparsing==3.3.4
 pytest==9.1.1
 pytest-cov==7.1.0
+python-dateutil==4.0.0
+python-dotenv==1.2.4
+python-multipart==0.0.37
+referencing==0.37.0
+reportlab==5.0.1
+requests==2.32.4
+rpds-py==2026.12.2
+scipy==1.18.1
+six==1.17.0
+soupsieve==4.1.6
+starlette==1.11.2
+streamlit==1.64.0
+toml==0.10.2
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+urllib3==2.8.1
+uvicorn==0.58.0
+watchdog==6.0.0 ; sys_platform != 'darwin'
+websockets==16.1.1
+yarl==1.25.1

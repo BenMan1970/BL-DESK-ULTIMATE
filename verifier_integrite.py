@@ -31,7 +31,7 @@ PROGRAMMES = RACINE / "programmes"
 # Empreintes des fichiers d'origine. Toute modification les fait echouer.
 ATTENDU = {
     "Scanner  MTF GPS/app.py":
-        "0b8517939f0c5890c6cfe93ea692f07dbefdf301ceb119977c386cf261d9fde2",
+        "54dc699ea2c0009f4b5b22522a88aa9a21dd62cb9dd60a227fdb1a7f2c102b36",
     "Scanner RSI/app.py":
         "1b76c0037e8c0a78d4f2790a5a7a1ce6524929d012fe1c181695b3fc5a35d03e",
     "Scanner CHoCH/app.py":
@@ -48,7 +48,7 @@ ATTENDU = {
     # declencheur (affichage seul). Empreinte d'origine :
     # b7dfe5776e45315a7637badde2329582bdd50d86e3c2316128d58ea42601ff19
     "BLS V10 Pro/ENGINE.V10.py":
-        "be6aaa4e06aad215f1617843bb383c962d88cd03a3bfe2600d6bc2436980e805",
+        "281d19faa45497ed607065ae2470dee7035c1d6e90f2479f14065d66b43fcb80",
     "Calendrier/app.py":
         "6b6c0394379a8d8f22ada67bdfc585afdc3098d80cb86117db93d98835aad8bc",
     "Calendrier/pipeline_calendar.py":

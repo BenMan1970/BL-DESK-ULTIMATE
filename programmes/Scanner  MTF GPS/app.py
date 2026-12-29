@@ -863,12 +863,11 @@ def _is_weekend_closed(wd: int, hr: int) -> bool:
 
 
 def is_fx_market_open(now: Optional[datetime] = None) -> bool:
-    """FX market: Sunday 17:00 NY → Friday 17:00 NY.
+    """FX market: Sunday 17:00 NY → Friday 17:00 NY, closed 25/12 and 01/01.
 
     V9.3.5 : la dépendance `holidays` (fériés US) est retirée — elle était
-    absente de requirements.txt (branche morte en production) et la détection
-    des fériés relève du module calendrier du pipeline amont, hors périmètre
-    « direction seule ».
+    absente de requirements.txt (branche morte en production). Seuls Noël et le
+    1er janvier ferment le FX : même règle que la fraîcheur des bougies.
     """
     if now is None:
         now = datetime.now(UTC)
@@ -879,7 +878,7 @@ def is_fx_market_open(now: Optional[datetime] = None) -> bool:
     if _is_weekend_closed(ny.weekday(), ny.hour):
         return False
 
-    return True
+    return _fx_holiday_seconds(ny, ny + timedelta(seconds=1)) == 0.0
 
 
 _TF_PERIODS: Final[Mapping[str, timedelta]] = {

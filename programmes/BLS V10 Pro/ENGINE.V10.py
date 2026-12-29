@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, ClassVar, Iterable, Mapping, Optional
+from typing import Any, ClassVar, Final, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 import jinja2
@@ -220,11 +220,11 @@ def _parse_iso_utc(raw: Any) -> Optional[datetime]:
 
 
 # ── Comptage de bougies FX-aware ────────────────────────────────────────────
-# Semaine FX : dimanche 21:00 UTC -> vendredi 21:00 UTC (un comptage naïf en
-# heures calendaires produirait des faux positifs le lundi).
-_FX_WEEK_CLOSE_WEEKDAY = 4        # Friday (Monday=0)
-_FX_WEEK_CLOSE_HOUR = 21
-_FX_WEEK_CLOSED_HOURS = 48.0
+# Semaine FX : dimanche 17:00 -> vendredi 17:00, heure de New York (un comptage
+# naïf en heures calendaires produirait des faux positifs le lundi). Fermé aussi
+# pour Noël et le 1er janvier (même règle que le Scanner MTF GPS).
+_FX_NY = ZoneInfo("America/New_York")
+_FX_HOLIDAYS = ((1, 1), (12, 25))
 
 _TF_ACTIVE_HOURS: Mapping[str, float] = MappingProxyType({
     "M15": 0.25, "M30": 0.5, "H1": 1.0, "H4": 4.0,
@@ -234,24 +234,33 @@ _TF_ACTIVE_HOURS: Mapping[str, float] = MappingProxyType({
 })
 
 
+def _fx_closed_windows(first_year: int, start: datetime, end: datetime):
+    """Fenêtres de fermeture (début, fin) construites en heure de New York."""
+    start_ny, end_ny = start.astimezone(_FX_NY), end.astimezone(_FX_NY)
+    day = start_ny.date() - timedelta(days=(start_ny.weekday() + 1) % 7)
+    while day <= end_ny.date() + timedelta(days=6):
+        reopen = datetime(day.year, day.month, day.day, 17, 0, tzinfo=_FX_NY)
+        yield reopen - timedelta(days=2), reopen
+        day += timedelta(days=7)
+    for year in range(first_year, end_ny.year + 2):
+        for month, dom in _FX_HOLIDAYS:
+            close = datetime(year, month, dom, 17, 0, tzinfo=_FX_NY)
+            if close.weekday() < 5:       # un férié de week-end est déjà compté
+                yield close - timedelta(days=1), close
+
+
 def _fx_active_hours(start: datetime, end: datetime) -> float:
-    """Heures de marché FX ouvertes entre start et end (week-ends exclus)."""
+    """Heures de marché FX ouvertes entre start et end (week-ends et fériés exclus)."""
     if end <= start:
         return 0.0
-    total = (end - start).total_seconds() / 3600.0
-    anchor = start.replace(hour=_FX_WEEK_CLOSE_HOUR, minute=0, second=0, microsecond=0)
-    anchor -= timedelta(days=(anchor.weekday() - _FX_WEEK_CLOSE_WEEKDAY) % 7)
-    if anchor > start:
-        anchor -= timedelta(days=7)
-    closed = 0.0
-    cur = anchor
-    while cur < end:
-        ov_s = max(cur, start)
-        ov_e = min(cur + timedelta(hours=_FX_WEEK_CLOSED_HOURS), end)
-        if ov_e > ov_s:
-            closed += (ov_e - ov_s).total_seconds() / 3600.0
-        cur += timedelta(days=7)
-    return max(0.0, total - closed)
+    start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    total = (end - start).total_seconds()
+    for lo, hi in _fx_closed_windows(start.astimezone(_FX_NY).year, start, end):
+        # en UTC : entre deux dates NY, Python ignore le changement d'heure
+        lo, hi = max(start, lo.astimezone(timezone.utc)), min(end, hi.astimezone(timezone.utc))
+        if hi > lo:
+            total -= (hi - lo).total_seconds()
+    return max(0.0, total / 3600.0)
 
 
 def _elapsed_bars_fx(start: datetime, end: datetime, timeframe: str) -> int:
@@ -3650,7 +3659,7 @@ def render_report(setups: list[SetupV4], eliminated: list[Eliminated], meta: Mer
         _quality = (cal_source_quality or "VALID").upper()
         if _no_events or not cal_reachable or cal_source_stale or _quality == "INVALID":
             risk = "Inconnu"
-        elif _quality != "VALID" or _DESK_CURRENCIES - set(_cov):
+        elif _quality != "VALID" or cal_feed_truncated or _DESK_CURRENCIES - set(_cov):
             risk = "Low (partiel)"
 
     # Briefing calendaire — remplace les quatre bandeaux hérités.
